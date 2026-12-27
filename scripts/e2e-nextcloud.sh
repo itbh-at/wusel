@@ -295,6 +295,21 @@ for f in par1 par2 seq1 seq2; do
 done
 ok "seeded the concurrency-check files on the server"
 
+# Folders for the folder_state check (step 13a), seeded before the mount like the
+# rest. `over` holds more entries than the folder walk reads (1024); one curl
+# process uploads them all, reusing its connection.
+echo ">> seeding the folder_state fixtures (1040 small files among them) ..."
+for d in fs fs/never fs/read fs/read/sub fs/pinsub fs/pinsub/child fs/pinnever \
+         fs/pinnever/deep fs/over; do
+    curl -fsS "${AUTH[@]}" -X MKCOL "$DAV/$d" >/dev/null
+done
+for f in never/w read/a read/b read/sub/z pinsub/child/c pinsub/other \
+         pinnever/y pinnever/deep/x; do
+    curl -fsS "${AUTH[@]}" -T "$WORK/small.txt" "$DAV/fs/$f" >/dev/null
+done
+curl -fsS "${AUTH[@]}" --retry 3 -T "$WORK/small.txt" "$DAV/fs/over/f[0001-1040]" >/dev/null
+ok "seeded the folder_state fixtures"
+
 # --- 4. Mount ---------------------------------------------------------------
 echo ">> mounting at $MNT ..."
 RUST_LOG="${RUST_LOG:-wusel=info,wusel_core=info,wusel_fuse=info}" \
@@ -765,6 +780,64 @@ fb_used=$(( fb_total - fb_free ))
 [ "$fb_used" -gt 0 ] \
   || fail "the fallback reported 0 bytes used, though the server still knows the real figure"
 ok "no quota on the account → usable fallback ($fb_used bytes used, $fb_free free)"
+
+# --- 13a. An unpinned folder reports what is here below it -----------------
+# `folder_state` is folded from the daemon's database and cache. Asked over the
+# status socket, as a file manager does. The pins come from `wusel pin`, a
+# separate process, which is what the real setup looks like and the mock tests
+# cannot show.
+echo ">> checking folder_state, with pins and the scan budget ..."
+# $1=path $2=expected "state/folder_state", either side empty when absent. Polls,
+# because hydration finishes in the background.
+want_status() {
+    local reply got=""
+    for _ in $(seq 1 30); do
+        reply="$("$WUSEL" ipc stat "/$1" 2>/dev/null || true)"
+        if printf '%s' "$reply" | grep -q '"kind":"node"'; then
+            got="$(printf '%s' "$reply" | sed -n 's/.*"state":"\([^"]*\)".*/\1/p')/"
+            got+="$(printf '%s' "$reply" | sed -n 's/.*"folder_state":"\([^"]*\)".*/\1/p')"
+            [ "$got" = "$2" ] && return 0
+        fi
+        sleep 1
+    done
+    fail "folder_state of $1: want '$2', got '$got' ($reply)"
+}
+ls "$MNT/fs" >/dev/null
+
+want_status fs/never /online-only          # never listed
+ls "$MNT/fs/read" >/dev/null
+want_status fs/read /online-only           # listed, nothing read
+cat "$MNT/fs/read/a" >/dev/null
+want_status fs/read /partial
+cat "$MNT/fs/read/b" >/dev/null
+want_status fs/read /partial               # `sub` is still unlisted
+ls "$MNT/fs/read/sub" >/dev/null
+cat "$MNT/fs/read/sub/z" >/dev/null
+want_status fs/read /cached
+
+ls "$MNT/fs/pinsub" "$MNT/fs/pinsub/child" >/dev/null
+"$WUSEL" pin fs/pinsub/child
+want_status fs/pinsub/child pinned/        # the pin, and no folded state
+want_status fs/pinsub /partial
+cat "$MNT/fs/pinsub/other" >/dev/null
+want_status fs/pinsub /cached
+"$WUSEL" unpin fs/pinsub/child
+want_status fs/pinsub/child /cached        # unpinning keeps the bytes
+
+# Pinning a tree the mount never listed: the other process lists and fetches it.
+want_status fs/pinnever /online-only
+"$WUSEL" pin fs/pinnever
+want_status fs/pinnever pinned/
+"$WUSEL" unpin fs/pinnever
+want_status fs/pinnever /cached
+
+# Larger than the budget and all of one kind: no answer rather than a guess.
+ls "$MNT/fs/over" >/dev/null
+want_status fs/over /
+
+mkdir "$MNT/fs/new"
+want_status fs/new /cached                 # empty by construction
+ok "folder_state follows reads and pins, and stays silent beyond the budget"
 
 # --- 13b. The sync walk finds server changes, also inside a Team folder -----
 # The walk first asks the root's ETag (Depth 0) and stops when it is unchanged.
