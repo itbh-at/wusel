@@ -34,6 +34,7 @@ fn a_folder_reports_what_is_here_below_it() {
     std::fs::create_dir_all(fixture.join("a/sub")).unwrap();
     std::fs::create_dir_all(fixture.join("empty")).unwrap();
     std::fs::create_dir_all(fixture.join("never")).unwrap();
+    std::fs::create_dir_all(fixture.join("work.relist-fails")).unwrap();
     std::fs::create_dir_all(fixture.join("pp")).unwrap();
     std::fs::create_dir_all(fixture.join("lock")).unwrap();
     std::fs::create_dir_all(fixture.join("up")).unwrap();
@@ -127,6 +128,21 @@ fn a_folder_reports_what_is_here_below_it() {
         engine.folder_state(never.inode),
         Some(FolderState::OnlineOnly)
     );
+
+    // MKCOL succeeds but the parent relist fails. Another client adds a
+    // file before we retry: the later listing cannot assume an empty folder.
+    let work = engine.lookup(ROOT_INODE, "work.relist-fails").unwrap();
+    assert!(engine.mkdir(work.inode, "new").is_err());
+    std::fs::write(fixture.join("work.relist-fails/new/remote"), b"remote").unwrap();
+    let new = engine.lookup(work.inode, "new").unwrap();
+    assert_eq!(
+        engine.folder_state(new.inode),
+        Some(FolderState::OnlineOnly)
+    );
+    assert!(engine
+        .list(new.inode)
+        .iter()
+        .any(|row| row.name == "remote"));
 
     // A pinned folder keeps reporting its pin, and no folded state.
     engine.pin("a").unwrap();

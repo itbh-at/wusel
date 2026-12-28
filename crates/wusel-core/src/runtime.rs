@@ -2202,9 +2202,8 @@ impl Worker {
     ///   database through a listing, so all an unlisted directory can hold is a
     ///   local create; it does not change that answer.) For the folder asked
     ///   about itself this is an O(1) answer, the common case in a VFS. A
-    ///   directory this client created is not in this group: it is recorded as
-    ///   listed and empty the moment its parent's listing brings it in (see
-    ///   [`StateDb::mark_listed_empty`]), so a new folder reads as cached.
+    ///   directory this client created counts as listed and empty only if
+    ///   the immediate parent relist confirms it (see [`StateDb::mark_listed_empty`]).
     /// * A file without a server id and no upload queued is local-only — an
     ///   ignored lock file, a create not yet flushed — and is skipped: one
     ///   `.~lock.x#` must not turn a folder "partial".
@@ -2543,7 +2542,7 @@ impl Worker {
             ctx.created_dirs
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner)
-                .insert(path);
+                .insert(parent.0, name.to_owned());
         }
         ctx.write_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);

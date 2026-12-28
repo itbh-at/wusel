@@ -21,9 +21,8 @@
 //! * `*.lost-once.*` — the first `PUT` to it **lands**, and is then answered
 //!   `504`: the server committed, the answer never made it back. Mid-name, so a
 //!   conflicted copy of it (`x.lost-once (conflicted copy …).ext`) is not hit.
-//! * `*.relist-fails` (a directory) — after the first `PUT` into it, its next
-//!   listing answers `503`, once: the relist a client does right after an
-//!   upload fails.
+//! * `*.relist-fails` (a directory) — after the first `PUT` or `MKCOL` into
+//!   it, its next listing answers `503`, once.
 //! * `*.fail-perm` — every `PUT` to it is refused permanently (`403`).
 //! * `.proxy-403` in a chunked upload's target — the file is assembled, but the
 //!   assembly `MOVE` is answered `403`, as a reverse proxy that mangles it would.
@@ -75,7 +74,7 @@ struct Config {
     /// already landed-and-failed (see `put`).
     lost_once: Arc<Mutex<HashSet<String>>>,
     /// Test-only fault injection: `*.relist-fails` directories that received a
-    /// `PUT` and whose next Depth-1 listing therefore fails (see `put`).
+    /// `PUT` or `MKCOL` and whose next Depth-1 listing therefore fails.
     relist_armed: Arc<Mutex<HashSet<String>>>,
     /// …and those whose one injected failure has been spent, so later uploads
     /// into them (a retry, a conflicted copy) are listed normally.
@@ -265,7 +264,7 @@ async fn handle_conn(mut stream: TcpStream, cfg: &Config) -> std::io::Result<()>
         "PROPFIND" => propfind(&mut stream, cfg, &req, &fs_path).await,
         "GET" | "HEAD" => get(&mut stream, &req, &fs_path).await,
         "PUT" => put(&mut stream, cfg, &req, &fs_path).await,
-        "MKCOL" => mkcol(&mut stream, &fs_path).await,
+        "MKCOL" => mkcol(&mut stream, cfg, &req, &fs_path).await,
         "DELETE" => delete(&mut stream, &fs_path).await,
         "MOVE" => move_(&mut stream, cfg, &req, &fs_path).await,
         _ => {
@@ -576,22 +575,7 @@ async fn put(
         return respond_io_error(stream, &e).await;
     }
     set_file_mtime(fs_path, req.oc_mtime);
-    // Test-only fault injection: the first upload into a `*.relist-fails`
-    // directory arms that directory's next listing to fail — once — the relist a
-    // client does right after the upload, to learn the new file's id.
-    if let Some((dir, _)) = req.rel.rsplit_once('/') {
-        let spent = cfg
-            .relist_spent
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .contains(dir);
-        if dir.ends_with(".relist-fails") && !spent {
-            cfg.relist_armed
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .insert(dir.to_string());
-        }
-    }
+    arm_relist_failure(cfg, &req.rel);
     // Test-only fault injection: the first PUT to a `*.lost-once.*` file has
     // landed above, and is now answered as a failure — the gateway timeout a
     // client sees when the server committed but the answer never made it back.
@@ -621,8 +605,32 @@ async fn put(
     .await
 }
 
+/// Fail the parent listing that gives a newly created file or folder its id.
+fn arm_relist_failure(cfg: &Config, path: &str) {
+    let Some((dir, _)) = path.rsplit_once('/') else {
+        return;
+    };
+    if dir.ends_with(".relist-fails")
+        && !cfg
+            .relist_spent
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(dir)
+    {
+        cfg.relist_armed
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dir.to_string());
+    }
+}
+
 /// MKCOL: create a directory.
-async fn mkcol(stream: &mut TcpStream, fs_path: &Path) -> std::io::Result<()> {
+async fn mkcol(
+    stream: &mut TcpStream,
+    cfg: &Config,
+    req: &Request,
+    fs_path: &Path,
+) -> std::io::Result<()> {
     // A collection that already exists answers `405`, as Nextcloud (RFC 4918)
     // does — not `201`. Mirroring that is what lets the client's idempotent MKCOL
     // be exercised: re-creating an existing folder must succeed, not error.
@@ -637,7 +645,10 @@ async fn mkcol(stream: &mut TcpStream, fs_path: &Path) -> std::io::Result<()> {
         .await;
     }
     match std::fs::create_dir_all(fs_path) {
-        Ok(()) => respond(stream, "201 Created", "text/plain", &[], b"").await,
+        Ok(()) => {
+            arm_relist_failure(cfg, &req.rel);
+            respond(stream, "201 Created", "text/plain", &[], b"").await
+        }
         Err(e) => {
             respond(
                 stream,
@@ -829,8 +840,8 @@ async fn propfind(
     {
         tokio::time::sleep(std::time::Duration::from_millis(ms)).await;
     }
-    // Test-only fault injection (see `put`): the listing that follows an upload
-    // into a `*.relist-fails` directory fails once.
+    // Test-only fault injection (see `arm_relist_failure`): the next listing
+    // of a `*.relist-fails` directory fails once.
     if req.depth != "0"
         && cfg
             .relist_armed

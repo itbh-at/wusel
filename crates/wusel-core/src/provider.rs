@@ -9,7 +9,7 @@
 //! the logic — listing (with lazy PROPFIND) and, from Priority 4, reading
 //! contents. A frontend only translates OS callbacks into these calls.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -179,7 +179,7 @@ pub struct Provider {
     /// the workers through [`WriteContext`].
     activity: Arc<Activity>,
     /// See [`WriteContext::created_dirs`].
-    created_dirs: Arc<Mutex<HashSet<String>>>,
+    created_dirs: Arc<Mutex<HashMap<u64, String>>>,
     /// Send a directory (inode, path) to the background revalidator.
     reval_tx: Sender<(u64, String)>,
     /// Receive finished background revalidations to apply on the FUSE thread.
@@ -798,13 +798,10 @@ pub struct WriteContext {
     pub activity: Arc<Activity>,
     /// Where add/removes are reported for kernel invalidation.
     pub invalidations: Sender<Invalidation>,
-    /// Paths of directories this client has just created with `MKCOL` and
-    /// whose parent has not been listed since. Empty by construction, so the
-    /// listing that brings one in records it as listed rather than leaving it
-    /// "never listed" — which would read as online-only, and stay so, since a
-    /// new folder's first listing finds nothing to announce. Shared by the
-    /// workers: the create and the listing may run on different ones.
-    pub created_dirs: Arc<Mutex<HashSet<String>>>,
+    /// Newly created child name by parent inode, for the immediate relist
+    /// after MKCOL. The machine serialises creates on each parent, but the
+    /// create and relist can run on different workers.
+    pub created_dirs: Arc<Mutex<HashMap<u64, String>>>,
 }
 
 /// Handle an upload the server refused (412): merge if we can, otherwise keep
@@ -1102,6 +1099,17 @@ fn reload_dir(
     inode: u64,
     holder: Option<u64>,
 ) -> Result<()> {
+    // Only the parent's own flow can claim its MKCOL. Take the name before
+    // any fallible work so a failed, skipped or incomplete listing cannot
+    // make a later one assume the folder is still empty.
+    let created = if holder == Some(inode) {
+        ctx.created_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&inode)
+    } else {
+        None
+    };
     let Some(dir) = state.node_by_inode(inode)? else {
         return Ok(());
     };
@@ -1140,6 +1148,11 @@ fn reload_dir(
     }
     for e in &entries {
         let name = basename(&e.path);
+        if e.is_dir && created.as_deref() == Some(name) {
+            if let Some(row) = state.child_by_name(inode, name)? {
+                state.mark_listed_empty(row.inode)?;
+            }
+        }
         if !old_names.contains(name) {
             let _ = ctx.invalidations.send(Invalidation::Entry {
                 parent: inode,
@@ -1158,39 +1171,6 @@ fn reload_dir(
             name: dir.name.clone(),
             path: dir.path.clone(),
         });
-    }
-    mark_created_dirs(ctx, state, inode, &dir.path, &entries)?;
-    Ok(())
-}
-
-/// Record each directory in `entries` that this client just created (see
-/// [`WriteContext::created_dirs`]) as listed and empty.
-fn mark_created_dirs(
-    ctx: &WriteContext,
-    state: &mut StateDb,
-    parent: u64,
-    parent_path: &str,
-    entries: &[RemoteEntry],
-) -> Result<()> {
-    let created: Vec<String> = {
-        let mut set = ctx
-            .created_dirs
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if set.is_empty() {
-            return Ok(());
-        }
-        entries
-            .iter()
-            .filter(|e| e.is_dir)
-            .map(|e| basename(&e.path).to_string())
-            .filter(|name| set.remove(&child_path(parent_path, name)))
-            .collect()
-    };
-    for name in created {
-        if let Some(row) = state.child_by_name(parent, &name)? {
-            state.mark_listed_empty(row.inode)?;
-        }
     }
     Ok(())
 }

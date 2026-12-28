@@ -93,9 +93,11 @@ How the value is folded, all from the local state database and cache:
   `pinned-stale`, `modified`, `uploading` or `sync-error`, and as *missing* when
   it is `online-only` or `pinned-pending`.
 * A subfolder never listed counts as missing, without looking further: what is
-  in it is unknown, so opening it costs the network. A folder created through
-  the mount is empty by construction and counts as listed from the start: a new
-  folder reads `cached`.
+  in it is unknown, so opening it costs the network. When the mount creates a
+  folder and the immediate parent listing confirms it, the folder counts as
+  listed and empty (`cached`). Files added by another client then appear on
+  revalidation. If that parent listing fails, the folder stays unknown until
+  its own contents are listed.
 * A local-only file with no upload queued — an ignored lock file, a create not
   yet flushed — is skipped.
 * The walk ends at the first file of the other kind: that is `partial`.
