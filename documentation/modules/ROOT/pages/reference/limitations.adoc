@@ -113,12 +113,11 @@ setting; there is no per-folder scope for it.
 
 An unpinned folder's emblem (online-only, partial, cached) is worked out from
 what is below it each time the file manager asks — locally, but by reading every
-entry until the answer is clear. That read is capped at 1024 entries, so the file
-manager never waits long for one folder. A folder whose subtree is larger than
-that and, as far as the read got, all one kind — every file online-only, or
-every file downloaded — shows *no* emblem: Wusel would rather draw nothing than
-a guess. A folder that is mixed shows `partial` however large it is, since the
-read stops at the first file of the other kind.
+entry until the answer is clear. Wusel checks at most 1024 entries per folder.
+A folder shows `partial` as soon as the scan finds both local and missing
+content within that limit. If there are more entries and the scan has seen
+only one kind so far, the folder shows *no* emblem, even if a later entry
+would make it `partial`.
 
 A pinned folder shows the green check of a pin, even while files below it are
 still to be fetched (`pinned-pending`) or out of date (`pinned-stale`). The
