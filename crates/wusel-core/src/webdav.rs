@@ -474,7 +474,10 @@ impl WebDavClient {
     /// error is what wedged a folder the macOS File Provider re-created during a
     /// reimport (it re-runs `create-item` on folders already on the server) — the
     /// failed create left a stuck upload error that only a domain reset cleared.
-    pub async fn mkcol(&self, path: &str) -> Result<()> {
+    ///
+    /// `true` when this call created the collection — then it is empty — and
+    /// `false` when it was already there, with contents unknown.
+    pub async fn mkcol(&self, path: &str) -> Result<bool> {
         tracing::debug!(%path, "MKCOL");
         let resp = self
             .send(
@@ -487,10 +490,10 @@ impl WebDavClient {
             )
             .await?;
         if resp.status() == reqwest::StatusCode::METHOD_NOT_ALLOWED {
-            return Ok(());
+            return Ok(false);
         }
         resp.error_for_status()?;
-        Ok(())
+        Ok(true)
     }
 
     /// Deletes a file or directory.

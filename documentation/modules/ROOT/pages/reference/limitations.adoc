@@ -108,6 +108,26 @@ see xref:reference/files-and-directories.adoc#_inside_the_mount[Files and direct
 by it. Turning thumbnails off in the file manager works, but it is a global
 setting; there is no per-folder scope for it.
 
+[#folder-emblems]
+== Some folders show no emblem, and a pinned folder always shows a check
+
+An unpinned folder's emblem (online-only, partial, cached) is worked out from
+what is below it each time the file manager asks — locally, but by reading every
+entry until the answer is clear. Wusel checks at most 1024 entries per folder.
+A folder shows `partial` as soon as the scan finds both local and missing
+content within that limit. If there are more entries and the scan has seen
+only one kind so far, the folder shows *no* emblem, even if a later entry
+would make it `partial`.
+
+A pinned folder shows the green check of a pin, even while files below it are
+still to be fetched (`pinned-pending`) or out of date (`pinned-stale`). The
+files themselves show it; the folder does not yet.
+
+Neither is a fault. *What a fix would have to do:* keep a per-folder summary in
+the daemon instead of reading the subtree each time — which needs a reliable
+signal for every change below a folder, including pins made by the `wusel`
+command in another process.
+
 [#df-without-a-quota]
 == `df` reports a stand-in size when the account has no quota
 

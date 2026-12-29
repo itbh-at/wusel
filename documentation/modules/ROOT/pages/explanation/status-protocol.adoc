@@ -102,7 +102,11 @@ Keep the axes separate::
 Sync state and folder kind are two questions, not one. A group folder is still
 online-only or cached like anything else. They travel as two fields
 (`state` and `folder_kind`), never folded into a single conflated value, so a
-client can badge a group-folder root *and* show its sync emblem.
+client can badge a group-folder root *and* show its sync emblem. An unpinned
+folder's availability — online-only, partial, cached, folded from what is below
+it — is a third field, `folder_state`, not new values of `state`: `state` stays
+absent for an unpinned folder, as existing clients expect, and `partial` means
+nothing for a file.
 
 Version the wire::
 The clients will not upgrade in lockstep — a system Nautilus plugin and a
@@ -146,6 +150,32 @@ correct:
   caching — which is why the prototype asserts the cached answer equals the
   socket's.
 
+A folder costs more than a file. Its `folder_state` is folded from the entries
+below it on every ask, so the worst case is a large, fully listed folder whose
+files are all one kind: every entry is read. The second prototype
+(`crates/wusel-ipc/tests/folder_latency.rs`, release build) times that case:
+
+[cols="1,1"]
+|===
+|`stat` of one folder, 1000 entries, all one kind |Cost
+
+|All online-only |≈ 7.5 ms  (≈ 7 µs/entry)
+|All cached      |≈ 8.6 ms  (≈ 8 µs/entry)
+|===
+
+The walk is capped at 1024 entries for that reason, and most folders never come
+near it: a subfolder never listed is decided without descending, and a mixed
+folder at its first contrast. The engine keeps no per-folder summary: pins are
+made by the `wusel` command in its own process, so the daemon has no reliable
+signal to keep one current, and a stale summary would be cached for good by a
+client.
+
+The client has to invalidate folders as well: the daemon's `FileChanged` names
+the file that changed, not the folders above it. The Nautilus extension drops
+each ancestor's cached answer on every signal, and re-reads the ancestors it is
+showing on a slower, one-second timer, so a burst of changes in one folder costs
+one folder refresh, not hundreds.
+
 This is the one place the socket model costs more than the xattr did, and it is
 the client's cost to bear, once, in shared plumbing.
 
@@ -159,7 +189,7 @@ fixing a protocol before its implementations, made concrete.
 
 The Nautilus extension speaks the socket: it asks with one `stat` per file,
 caches the answer, and drops a cached entry when the daemon's D-Bus
-`FileChanged` signal names that path. It does not prime from `enumerate` or
+`FileChanged` signal names that path or a path below it. It does not prime from `enumerate` or
 subscribe to `watch`. The extended attributes have been removed — there is no second
 channel left to keep in step. The xref:reference/file-states.adoc[File states]
 reference accordingly describes *what a client renders*, not the interface it

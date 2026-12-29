@@ -37,11 +37,11 @@ use wusel_fsm::{
 };
 
 use crate::content::ContentSource;
-use crate::provider::FileState;
 use crate::provider::{
     child_path, read_range_from_scratch, run_conflict_resolution, run_refresh_beside,
     run_reload_dir, WriteContext,
 };
+use crate::provider::{FileState, FolderState};
 
 use crate::state::{NodeRow, StateDb};
 
@@ -273,8 +273,13 @@ pub enum Payload {
     /// emblem, yet it can still be a group-folder root. Keeping the state an
     /// `Option` lets that kind travel even when there is no state to report —
     /// see [`Self::read_state`].
+    ///
+    /// `folder` is that directory's own, folded state ([`FolderState`]): set
+    /// only for an unpinned directory, and only when the bounded walk could
+    /// decide it.
     State {
         state: Option<FileState>,
+        folder: Option<FolderState>,
         group_root: bool,
     },
 }
@@ -385,6 +390,23 @@ pub struct Metered {
     /// can watch it expire without waiting out the real half-minute.
     ttl: std::time::Duration,
 }
+
+/// The most rows [`Worker::folder_state`] reads for one folder before it gives
+/// up and reports nothing.
+///
+/// The walk runs on every status request for a directory, and a file manager
+/// waits for that answer on its main thread, so its cost must have a ceiling
+/// whatever the tree. Each row costs database reads plus a `stat` of its blob
+/// and of the pins file, and a cached one its ETag sidecar too: about 7-9 µs a
+/// row in a release build (`wusel-ipc/tests/folder_latency.rs`), so the ceiling
+/// is under 10 ms a folder. Real trees rarely come near it: an unlisted
+/// subfolder is decided without descending, and a mixed one ends at the first
+/// contrast.
+pub const FOLDER_SCAN_BUDGET: usize = 1024;
+
+/// What [`Worker::read_state`] reports: the object's own state, an unpinned
+/// directory's folded state, and whether it is a group folder's root.
+type StateRead = (Option<FileState>, Option<FolderState>, bool);
 
 /// How long a metering answer is trusted: long enough that a file being read
 /// costs one lookup, short enough that leaving the office is noticed while the
@@ -1746,9 +1768,14 @@ impl Worker {
                 Err(e) => failed(job, &e),
             },
             Job::ReadState { object, buffered } => match self.read_state(*object, *buffered) {
-                Ok((state, group_root)) => {
-                    (Completion::StateKnown, Payload::State { state, group_root })
-                }
+                Ok((state, folder, group_root)) => (
+                    Completion::StateKnown,
+                    Payload::State {
+                        state,
+                        folder,
+                        group_root,
+                    },
+                ),
                 Err(e) => failed(job, &e),
             },
             Job::TruncateBuffer { object, size } => match self.truncate_buffer(*object, *size) {
@@ -2086,53 +2113,49 @@ impl Worker {
         }
     }
 
-    /// The object's emblem state.
+    /// The object's emblem state, plus — for an unpinned directory — the state
+    /// folded from its subtree.
     ///
     /// `buffered` comes from the machine and is not re-derived here: an unsaved
     /// edit is the most actionable thing there is, and it is knowledge only the
     /// machine holds.
-    fn read_state(
-        &mut self,
-        object: ObjectId,
-        buffered: bool,
-    ) -> crate::Result<(Option<FileState>, bool)> {
+    fn read_state(&mut self, object: ObjectId, buffered: bool) -> crate::Result<StateRead> {
         let Some(node) = self.db.node_by_inode(object.0)? else {
             return Err(crate::Error::NotFound);
         };
         let group_root = node.group_root;
-        match self.sync_state(object, buffered) {
-            Ok(state) => Ok((Some(state), group_root)),
-            // `sync_state` reports an unpinned directory as `NotFound`: it has no
-            // content of its own, hence no emblem. That absence must not swallow
-            // the folder's kind — a group folder's root is always a directory,
-            // so this is the one path its marker travels.
-            Err(crate::Error::NotFound) if node.is_dir => Ok((None, group_root)),
-            Err(e) => Err(e),
+        match self.state_of_row(&node, buffered)? {
+            Some(state) => Ok((Some(state), None, group_root)),
+            // An unpinned directory has no content of its own, hence no state.
+            // That absence must not swallow the folder's kind — a group folder's
+            // root is always a directory, so this is the one path its marker
+            // travels — and it is where the folder's own, folded state comes in.
+            None => Ok((None, self.folder_state(&node)?, group_root)),
         }
     }
 
-    /// The sync state alone — see [`Self::read_state`], which pairs it with the
-    /// folder's kind.
-    fn sync_state(&mut self, object: ObjectId, buffered: bool) -> crate::Result<FileState> {
+    /// The sync state of a row already in hand; `None` for an unpinned
+    /// directory, which has no content state of its own.
+    ///
+    /// Takes the row rather than an id so [`Self::folder_state`] can ask the same
+    /// question of every row it walks without looking each one up again.
+    fn state_of_row(&self, node: &NodeRow, buffered: bool) -> crate::Result<Option<FileState>> {
         // A committed change on its way to the server — or parked after a
         // permanent failure — is the state the user most needs to see, so it
         // trumps everything else, including the still-open buffer it rides on.
-        if let Some(p) = self.db.pending_upload(object)? {
-            return Ok(match p.state {
+        if let Some(p) = self.db.pending_upload(ObjectId(node.inode))? {
+            return Ok(Some(match p.state {
                 crate::state::UploadState::Error => FileState::SyncError,
                 crate::state::UploadState::Pending | crate::state::UploadState::Uploading => {
                     FileState::Uploading
                 }
-            });
+            }));
         }
         if buffered {
             // An open buffer with no pending record yet: being edited, not yet
             // flushed.
-            return Ok(FileState::Modified);
+            return Ok(Some(FileState::Modified));
         }
-        let Some(node) = self.db.node_by_inode(object.0)? else {
-            return Err(crate::Error::NotFound);
-        };
         if self.pins.is_pinned(&node.path)? {
             // A pin is a promise, and the emblem must report the promise as it
             // actually stands — anything else is read as "this is on your disk"
@@ -2143,28 +2166,100 @@ impl Worker {
             // A directory is exempt: it has no content of its own to be here or
             // missing, and its pin is a promise about the subtree.
             if node.is_dir {
-                return Ok(FileState::Pinned);
+                return Ok(Some(FileState::Pinned));
             }
-            return Ok(if self.content.is_cached(&node) {
+            return Ok(Some(if self.content.is_cached(node) {
                 FileState::Pinned
-            } else if self.content.is_stale(&node) {
+            } else if self.content.is_stale(node) {
                 // Here, but the server has moved on: say so now rather than let
                 // the user find out when they are already offline.
                 FileState::PinnedStale
             } else {
                 FileState::PinnedPending
-            });
+            }));
         }
         if node.is_dir {
             // A plain directory has no content of its own, so it carries no
-            // content state and the file manager draws no emblem.
-            return Err(crate::Error::NotFound);
+            // content state; [`Self::folder_state`] speaks for it instead.
+            return Ok(None);
         }
-        if self.content.is_cached(&node) {
-            Ok(FileState::Cached)
+        Ok(Some(if self.content.is_cached(node) {
+            FileState::Cached
         } else {
-            Ok(FileState::OnlineOnly)
+            FileState::OnlineOnly
+        }))
+    }
+
+    /// An unpinned directory's availability, folded from the rows below it.
+    ///
+    /// Local only: the state database and the blob cache, never the network —
+    /// the status socket promises a file manager an answer it can draw on its
+    /// main thread. That makes it a statement about what is *known*:
+    ///
+    /// * A directory never listed counts as **missing** and is not descended
+    ///   into. Its contents are unknown, so opening it costs the network either
+    ///   way — the honest answer is "online". (Server rows only ever enter the
+    ///   database through a listing, so all an unlisted directory can hold is a
+    ///   local create; it does not change that answer.) For the folder asked
+    ///   about itself this is an O(1) answer, the common case in a VFS. A
+    ///   directory this client created counts as listed and empty only if
+    ///   the immediate parent relist confirms it (see [`StateDb::mark_listed_empty`]).
+    /// * A file without a server id and no upload queued is local-only — an
+    ///   ignored lock file, a create not yet flushed — and is skipped: one
+    ///   `.~lock.x#` must not turn a folder "partial".
+    /// * Every other file counts by its own [`FileState::is_local`], read by
+    ///   the very code that draws the file's emblem ([`Self::state_of_row`],
+    ///   without the machine's `buffered`, which only it holds).
+    /// * Directories below are walked whether pinned or not: their files say
+    ///   for themselves whether a pin was kept.
+    ///
+    /// The walk stops as soon as it has seen both kinds — that is "partial",
+    /// and nothing deeper can change it. It is bounded by
+    /// [`FOLDER_SCAN_BUDGET`] rows; a large, uniform subtree that exhausts it
+    /// gets `None` (no emblem) rather than a guess.
+    ///
+    /// The stack is an explicit `Vec` rather than recursion: depth then costs
+    /// heap, not call frames, and the budget check sits in one place.
+    fn folder_state(&self, dir: &NodeRow) -> crate::Result<Option<FolderState>> {
+        if !self.db.children_loaded(dir.inode)? {
+            return Ok(Some(FolderState::OnlineOnly));
         }
+        let (mut here, mut missing) = (false, false);
+        let mut visited = 0usize;
+        let mut stack = vec![dir.inode];
+        while let Some(inode) = stack.pop() {
+            // One row past what the budget has left, and no more: enough to
+            // tell "exhausted" from "exactly spent", while a directory of any
+            // size costs at most the budget in rows read and held.
+            let room = FOLDER_SCAN_BUDGET + 1 - visited;
+            for child in self.db.children_of_limited(inode, room)? {
+                visited += 1;
+                if visited > FOLDER_SCAN_BUDGET {
+                    return Ok(None);
+                }
+                if child.is_dir {
+                    if self.db.children_loaded(child.inode)? {
+                        stack.push(child.inode);
+                    } else {
+                        missing = true;
+                    }
+                } else if child.file_id.is_none()
+                    && self.db.pending_upload(ObjectId(child.inode))?.is_none()
+                {
+                    continue;
+                } else if let Some(state) = self.state_of_row(&child, false)? {
+                    if state.is_local() {
+                        here = true;
+                    } else {
+                        missing = true;
+                    }
+                }
+                if here && missing {
+                    return Ok(Some(FolderState::Partial));
+                }
+            }
+        }
+        Ok(Some(FolderState::from_tally(here, missing)))
     }
 
     /// Drop an object's rows — and, first, the promises they carried.
@@ -2439,7 +2534,16 @@ impl Worker {
             return Err(crate::Error::NotFound);
         };
         let path = child_path(&pnode.path, name);
-        ctx.rt.block_on(ctx.dav.mkcol(&path))?;
+        if ctx.rt.block_on(ctx.dav.mkcol(&path))? {
+            // Ours and empty; the parent's listing that follows brings the row
+            // in and records it as listed (see `WriteContext::created_dirs`).
+            // One that was already there keeps "never listed": its contents
+            // are not ours to know.
+            ctx.created_dirs
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .insert(parent.0, name.to_owned());
+        }
         ctx.write_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())

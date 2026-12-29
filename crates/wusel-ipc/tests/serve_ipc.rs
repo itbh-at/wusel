@@ -199,11 +199,16 @@ fn browses_and_reads_over_the_socket() {
             );
             let folder = entries.iter().find(|e| e.name == "Sub Folder").unwrap();
             assert!(folder.is_dir, "Sub Folder is a directory");
+            // An unpinned directory has no content state, but a folded one: never
+            // listed, so online-only.
+            assert_eq!(folder.state, None);
+            assert_eq!(folder.folder_state, Some(wire::FolderState::OnlineOnly));
             let notes = entries.iter().find(|e| e.name == "Notes.txt").unwrap();
             assert!(
                 notes.file_id.is_some(),
                 "a server-side entry carries a stable file id"
             );
+            assert_eq!(notes.folder_state, None, "a file has no folder state");
             notes.file_id
         }
         other => panic!("expected entries, got {other:?}"),
@@ -216,9 +221,11 @@ fn browses_and_reads_over_the_socket() {
             size,
             is_dir,
             file_id,
+            folder_state,
             ..
         } => {
             assert!(ok);
+            assert_eq!(folder_state, None, "a file has no folder state");
             assert_eq!(size, 5, "Notes.txt is 5 bytes");
             assert!(!is_dir, "Notes.txt is a file");
             assert_eq!(
@@ -228,6 +235,39 @@ fn browses_and_reads_over_the_socket() {
         }
         other => panic!("expected a node, got {other:?}"),
     }
+
+    // stat on a directory carries the folded state too; listing the (empty)
+    // folder turns it from "never listed" into "nothing here needs the network".
+    let folder_status = |r: &mut BufReader<UnixStream>, w: &mut BufWriter<UnixStream>| match stat(
+        r,
+        w,
+        "/Sub Folder",
+    ) {
+        Response::Node {
+            ok,
+            is_dir,
+            state,
+            folder_state,
+            ..
+        } => {
+            assert!(ok && is_dir);
+            assert_eq!(state, None, "an unpinned directory keeps no `state`");
+            folder_state
+        }
+        other => panic!("expected a node, got {other:?}"),
+    };
+    assert_eq!(
+        folder_status(&mut reader, &mut writer),
+        Some(wire::FolderState::OnlineOnly)
+    );
+    match enumerate(&mut reader, &mut writer, "/Sub Folder") {
+        Response::Entries { ok, entries } => assert!(ok && entries.is_empty()),
+        other => panic!("expected entries, got {other:?}"),
+    }
+    assert_eq!(
+        folder_status(&mut reader, &mut writer),
+        Some(wire::FolderState::Cached)
+    );
 
     // fetch("/Notes.txt", 0, 5) — the bytes come back in the content frame.
     let bytes = fetch(&mut reader, &mut writer, "/Notes.txt", 0, 5).expect("fetch returned bytes");

@@ -9,7 +9,7 @@
 //! the logic — listing (with lazy PROPFIND) and, from Priority 4, reading
 //! contents. A frontend only translates OS callbacks into these calls.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicI64, AtomicU64, Ordering};
@@ -178,6 +178,8 @@ pub struct Provider {
     /// Filled by the runtime's decider; read by the sync walk and handed to
     /// the workers through [`WriteContext`].
     activity: Arc<Activity>,
+    /// See [`WriteContext::created_dirs`].
+    created_dirs: Arc<Mutex<HashMap<u64, String>>>,
     /// Send a directory (inode, path) to the background revalidator.
     reval_tx: Sender<(u64, String)>,
     /// Receive finished background revalidations to apply on the FUSE thread.
@@ -412,7 +414,7 @@ pub type ObjectId = u64;
 
 /// A file's local-availability state, for OS-integration emblems (the
 /// file-manager badges "online-only / here / kept offline"). Deliberately
-/// coarse and cheap — derived by the runtime (`sync_state`).
+/// coarse and cheap — derived by the runtime (`state_of_row`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FileState {
     /// Online-only: no local copy; opening it fetches from the server.
@@ -454,6 +456,63 @@ pub enum FileState {
     /// conflict, no quota). The bytes are safe locally and the user has been
     /// told; it will not retry on its own.
     SyncError,
+}
+
+impl FileState {
+    /// Whether the file's bytes are on this disk — the one question a folder's
+    /// [`FolderState`] asks of each file below it.
+    ///
+    /// The `match` is exhaustive on purpose (no `_` arm): a state added later
+    /// must be sorted into "here" or "missing" by hand, and the compiler names
+    /// this spot.
+    #[must_use]
+    pub fn is_local(self) -> bool {
+        match self {
+            // A local edit, an upload in flight and a failed upload all keep
+            // their bytes here; so does a stale pinned copy, outdated or not.
+            Self::Cached
+            | Self::Pinned
+            | Self::PinnedStale
+            | Self::Modified
+            | Self::Uploading
+            | Self::SyncError => true,
+            Self::OnlineOnly | Self::PinnedPending => false,
+        }
+    }
+}
+
+/// An **unpinned** folder's availability, folded from what is known below it.
+///
+/// A separate axis from [`FileState`], not more values of it: a folder has no
+/// content of its own, so this describes its subtree, and a pinned folder keeps
+/// reporting its pin instead. Derived from the local database and cache alone —
+/// never the network — so it says "nothing *known* below is here", not
+/// "nothing on the server is here".
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FolderState {
+    /// Nothing known below is here, or the folder was never listed: opening
+    /// anything in it costs the network.
+    OnlineOnly,
+    /// Some files below are here, some are not.
+    Partial,
+    /// Every known file below is here (evictable — no pin promises it).
+    Cached,
+}
+
+impl FolderState {
+    /// The fold of a complete walk: whether any file below was here, and
+    /// whether any was missing.
+    ///
+    /// "Neither" is an empty (but listed) folder: nothing in it needs the
+    /// network, so it reads as [`FolderState::Cached`].
+    #[must_use]
+    pub fn from_tally(here: bool, missing: bool) -> Self {
+        match (here, missing) {
+            (true, true) => Self::Partial,
+            (false, true) => Self::OnlineOnly,
+            (true, false) | (false, false) => Self::Cached,
+        }
+    }
 }
 
 /// How deep the sync walk descends — a guard against a pathological tree, far
@@ -739,6 +798,10 @@ pub struct WriteContext {
     pub activity: Arc<Activity>,
     /// Where add/removes are reported for kernel invalidation.
     pub invalidations: Sender<Invalidation>,
+    /// Newly created child name by parent inode, for the immediate relist
+    /// after MKCOL. The machine serialises creates on each parent, but the
+    /// create and relist can run on different workers.
+    pub created_dirs: Arc<Mutex<HashMap<u64, String>>>,
 }
 
 /// Handle an upload the server refused (412): merge if we can, otherwise keep
@@ -1036,10 +1099,22 @@ fn reload_dir(
     inode: u64,
     holder: Option<u64>,
 ) -> Result<()> {
+    // Only the parent's own flow can claim its MKCOL. Take the name before
+    // any fallible work so a failed, skipped or incomplete listing cannot
+    // make a later one assume the folder is still empty.
+    let created = if holder == Some(inode) {
+        ctx.created_dirs
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&inode)
+    } else {
+        None
+    };
     let Some(dir) = state.node_by_inode(inode)? else {
         return Ok(());
     };
     let before = state.children_of(inode)?;
+    let first = !state.children_loaded(inode)?;
     let since = ctx.activity.seq();
     let entries = ctx.rt.block_on(ctx.dav.propfind_dir(&dir.path))?;
     if !reconcile_if_quiet(
@@ -1073,6 +1148,11 @@ fn reload_dir(
     }
     for e in &entries {
         let name = basename(&e.path);
+        if e.is_dir && created.as_deref() == Some(name) {
+            if let Some(row) = state.child_by_name(inode, name)? {
+                state.mark_listed_empty(row.inode)?;
+            }
+        }
         if !old_names.contains(name) {
             let _ = ctx.invalidations.send(Invalidation::Entry {
                 parent: inode,
@@ -1080,6 +1160,17 @@ fn reload_dir(
                 path: child_path(&dir.path, name),
             });
         }
+    }
+    // A first listing changes the directory's own folded state: unknown
+    // becomes known. With children that is announced above, the file manager
+    // refreshing the folders above each; an empty one has no child to carry
+    // it, so the directory itself is announced.
+    if first {
+        let _ = ctx.invalidations.send(Invalidation::Entry {
+            parent: dir.parent,
+            name: dir.name.clone(),
+            path: dir.path.clone(),
+        });
     }
     Ok(())
 }
@@ -1326,6 +1417,7 @@ impl Provider {
             text_merge: settings.text_merge,
             write_epoch,
             activity,
+            created_dirs: Arc::default(),
             reval_tx,
             reval_rx,
             reval_pending: HashSet::new(),
@@ -1474,6 +1566,7 @@ impl Provider {
             write_epoch: Arc::clone(&self.write_epoch),
             activity: Arc::clone(&self.activity),
             invalidations: self.inval_tx.clone(),
+            created_dirs: Arc::clone(&self.created_dirs),
         }
     }
 
@@ -1800,6 +1893,36 @@ mod tests {
     use super::*;
     use crate::model::RemoteEntry;
     use crate::state::ROOT_INODE;
+
+    #[test]
+    fn file_state_is_local_splits_here_from_missing() {
+        use FileState as F;
+        for s in [
+            F::Cached,
+            F::Pinned,
+            F::PinnedStale,
+            F::Modified,
+            F::Uploading,
+            F::SyncError,
+        ] {
+            assert!(s.is_local(), "{s:?} keeps its bytes here");
+        }
+        for s in [F::OnlineOnly, F::PinnedPending] {
+            assert!(!s.is_local(), "{s:?} has no bytes here");
+        }
+    }
+
+    #[test]
+    fn folder_state_from_tally() {
+        assert_eq!(FolderState::from_tally(true, true), FolderState::Partial);
+        assert_eq!(
+            FolderState::from_tally(false, true),
+            FolderState::OnlineOnly
+        );
+        assert_eq!(FolderState::from_tally(true, false), FolderState::Cached);
+        // An empty, listed folder needs nothing from the network.
+        assert_eq!(FolderState::from_tally(false, false), FolderState::Cached);
+    }
 
     fn dummy_dav() -> WebDavClient {
         WebDavClient::new(reqwest::Client::new(), "https://example.org", "alice", "pw")

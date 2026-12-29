@@ -160,7 +160,7 @@ use std::sync::mpsc::Receiver;
 use std::time::Duration;
 
 use wusel_core::config::Account;
-use wusel_core::provider::{FileState, Provider};
+use wusel_core::provider::{FileState, FolderState, Provider};
 use wusel_core::runtime::{Answered, Payload, Pools, Substrate};
 use wusel_core::state::{NodeRow, StateDb};
 use wusel_core::webdav::WebDavClient;
@@ -600,6 +600,16 @@ impl Engine {
             // `state` is already an `Option`: `None` is a directory with no
             // emblem, which this helper reports the same as "no state".
             (Outcome::Ok, Payload::State { state, .. }) => state,
+            _ => None,
+        }
+    }
+
+    /// An unpinned directory's state folded from its subtree — the same read
+    /// as [`Self::state`]. `None` for a file, a pinned directory, or a walk
+    /// that ran out of budget.
+    pub fn folder_state(&self, ino: u64) -> Option<FolderState> {
+        match self.run(ino, Intent::State) {
+            (Outcome::Ok, Payload::State { folder, .. }) => folder,
             _ => None,
         }
     }

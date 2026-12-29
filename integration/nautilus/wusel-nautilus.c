@@ -99,6 +99,26 @@ static const char *emblem_for_state(const char *state)
     return NULL;
 }
 
+// The same for an unpinned folder, whose emblem says what of its subtree is
+// here. Deliberately not `pinned`: an unpinned folder promises nothing, so
+// "all here" is `cached`, evictable, never the green check of a real pin.
+static const char *emblem_for_folder_state(const char *folder_state)
+{
+    if (strcmp(folder_state, "online-only") == 0)
+    {
+        return "wusel-emblem-cloud"; // nothing known below is here
+    }
+    if (strcmp(folder_state, "partial") == 0)
+    {
+        return "wusel-emblem-partial"; // some of it is here, some is not
+    }
+    if (strcmp(folder_state, "cached") == 0)
+    {
+        return "wusel-emblem-cached"; // everything known below is here
+    }
+    return NULL;
+}
+
 // The file's local path, or NULL when it has none of ours to give: everything
 // here works on absolute paths — the status socket is asked by path, the
 // refresh map is keyed by path, and `wusel pin` is handed one — while Nautilus
@@ -152,6 +172,21 @@ static guint file_changed_sub;  // subscription id, so shutdown can unsubscribe
 static GHashTable *pending;     // path (owned) -> unused; the set of paths to refresh
 static guint flush_source;      // the armed timer, 0 when none
 static gboolean flush_pending(gpointer user_data);
+
+// Folders, on a slower timer of their own.
+//
+// A folder's emblem is folded from everything below it, so a change to any
+// file changes it too — but the daemon only names the file. So each changed
+// path also queues its *ancestors* that Nautilus is showing. Their refresh is
+// costlier than a file's (the daemon walks the subtree) and far less urgent
+// (the folder is not what the user is looking at), and a thumbnailing burst
+// names the same few ancestors hundreds of times: hence a separate set and a
+// longer window, so a storm costs one folder refresh a second, not one per
+// 150 ms.
+#define FOLDER_DEBOUNCE_MS 1000
+static GHashTable *pending_dirs; // path (owned) -> unused; folders to refresh
+static guint folder_flush_source; // the armed timer, 0 when none
+static gboolean flush_pending_dirs(gpointer user_data);
 
 // Keeping `tracked` bounded.
 //
@@ -215,6 +250,58 @@ static void track_file(const char *path, NautilusFileInfo *file)
     g_hash_table_replace(tracked, g_strdup(path), wr); // frees any old key+value
 }
 
+// Re-read one path's emblem now, if Nautilus still holds it: drop its cached
+// status first — the re-read goes through that cache — then ask Nautilus to
+// ask us again. A path whose file is gone loses its `tracked` entry instead.
+static void refresh_path(const char *path)
+{
+    wusel_status_invalidate(path);
+    GWeakRef *wr = tracked ? g_hash_table_lookup(tracked, path) : NULL;
+    if (!wr)
+    {
+        return;
+    }
+    NautilusFileInfo *file = g_weak_ref_get(wr);
+    if (file)
+    {
+        nautilus_file_info_invalidate_extension_info(file);
+        g_object_unref(file);
+    }
+    else
+    {
+        g_hash_table_remove(tracked, path); // file gone — drop the stale entry
+    }
+}
+
+// A change to `path` changes the folder state of every folder above it.
+//
+// Each ancestor's cached status is dropped at once, whether Nautilus is
+// showing it or not: a folder drawn later must not be served the old answer.
+// The ones it *is* showing are queued for the slower folder refresh. Walks to
+// `/` rather than stopping at the mount root, which this side does not know
+// per path; above the mount nothing is cached or tracked, so those steps are a
+// string copy and two missed lookups each.
+static void invalidate_ancestors(const char *path)
+{
+    char *dir = g_path_get_dirname(path);
+    while (strcmp(dir, "/") != 0 && strcmp(dir, ".") != 0)
+    {
+        wusel_status_invalidate(dir);
+        if (tracked && pending_dirs && g_hash_table_contains(tracked, dir))
+        {
+            g_hash_table_add(pending_dirs, g_strdup(dir));
+        }
+        char *up = g_path_get_dirname(dir);
+        g_free(dir);
+        dir = up;
+    }
+    g_free(dir);
+    if (pending_dirs && g_hash_table_size(pending_dirs) > 0 && folder_flush_source == 0)
+    {
+        folder_flush_source = g_timeout_add(FOLDER_DEBOUNCE_MS, flush_pending_dirs, NULL);
+    }
+}
+
 static void on_file_changed(GDBusConnection *conn, const char *sender,
                             const char *object_path, const char *interface,
                             const char *signal, GVariant *params, gpointer user_data)
@@ -239,10 +326,16 @@ static void on_file_changed(GDBusConnection *conn, const char *sender,
     {
         return;
     }
+    // Before the "is it shown" check: a file Nautilus is not showing still
+    // changes the folders above it that it is.
+    invalidate_ancestors(path);
     // Only paths Nautilus is actually showing are worth refreshing; an untracked
-    // one would just be recorded and swept later for nothing.
+    // one would just be recorded and swept later for nothing. Its cached status
+    // is stale all the same, though — `tracked` and the cache are bounded
+    // independently, so an entry can outlive its `tracked` one.
     if (!g_hash_table_contains(tracked, path))
     {
+        wusel_status_invalidate(path);
         return;
     }
     // Record it and arm the timer if it is not already armed. Coalescing happens
@@ -264,29 +357,31 @@ static gboolean flush_pending(gpointer user_data)
     g_hash_table_iter_init(&it, pending);
     while (g_hash_table_iter_next(&it, &key, NULL))
     {
-        const char *path = key;
         // The signal used to mean "re-read this file"; with the status cached
         // it must first mean "that entry is stale", or the re-read would be
         // served the very answer the daemon just told us to forget.
-        wusel_status_invalidate(path);
-        GWeakRef *wr = tracked ? g_hash_table_lookup(tracked, path) : NULL;
-        if (!wr)
-        {
-            continue;
-        }
-        NautilusFileInfo *file = g_weak_ref_get(wr);
-        if (file)
-        {
-            nautilus_file_info_invalidate_extension_info(file);
-            g_object_unref(file);
-        }
-        else
-        {
-            g_hash_table_remove(tracked, path); // file gone — drop the stale entry
-        }
+        refresh_path(key);
     }
     g_hash_table_remove_all(pending);
     flush_source = 0;
+    return G_SOURCE_REMOVE;
+}
+
+// The folder counterpart of flush_pending, on its slower timer.
+static gboolean flush_pending_dirs(gpointer user_data)
+{
+    (void)user_data;
+    GHashTableIter it;
+    gpointer key;
+    g_hash_table_iter_init(&it, pending_dirs);
+    while (g_hash_table_iter_next(&it, &key, NULL))
+    {
+        // Dropped once already when queued; again here, since the folder may
+        // have been drawn — and its answer cached — inside the window.
+        refresh_path(key);
+    }
+    g_hash_table_remove_all(pending_dirs);
+    folder_flush_source = 0;
     return G_SOURCE_REMOVE;
 }
 
@@ -294,6 +389,7 @@ static void live_refresh_init(void)
 {
     tracked = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, free_weakref);
     pending = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    pending_dirs = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     tracked_since_prune = 0;
     GError *err = NULL;
     bus = g_bus_get_sync(G_BUS_TYPE_SESSION, NULL, &err);
@@ -335,7 +431,11 @@ wusel_ext_update_file_info(NautilusInfoProvider *provider,
     if (wusel_status_get(path, &status))
     {
         track_file(path, file); // remember it, so a FileChanged can refresh it
-        const char *emblem = emblem_for_state(status.state);
+        // A file, or a pinned folder, has a state of its own; an unpinned
+        // folder has none, and is drawn by what is here below it instead.
+        const char *emblem = status.state[0] != '\0'
+                                 ? emblem_for_state(status.state)
+                                 : emblem_for_folder_state(status.folder_state);
         if (emblem)
         {
             nautilus_file_info_add_emblem(file, emblem);
@@ -430,6 +530,9 @@ static void on_action_done(GPid pid, gint status, gpointer data)
     if (path)
     {
         wusel_status_invalidate(path);
+        // Pinning or unpinning a file changes what is here below each folder
+        // above it, and this signal path is ours, not the daemon's.
+        invalidate_ancestors(path);
         g_free(path);
     }
     nautilus_file_info_invalidate_extension_info(file);
@@ -887,7 +990,13 @@ void nautilus_module_shutdown(void)
         g_source_remove(flush_source);
         flush_source = 0;
     }
+    if (folder_flush_source != 0)
+    {
+        g_source_remove(folder_flush_source);
+        folder_flush_source = 0;
+    }
     g_clear_pointer(&pending, g_hash_table_destroy);
+    g_clear_pointer(&pending_dirs, g_hash_table_destroy);
     g_clear_pointer(&tracked, g_hash_table_destroy);
     // The status connection and its cache: an unloaded module must not leave
     // an open socket behind in the file manager's process.

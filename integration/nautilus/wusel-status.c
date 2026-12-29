@@ -466,15 +466,21 @@ gboolean wusel_status_get(const char *path, WuselStatus *out)
 
     WuselStatus st;
     st.state[0] = '\0';
+    st.folder_state[0] = '\0';
     st.kind[0] = '\0';
     // An `error` response is a legitimate answer — the object is not in the
     // engine's state — and not something to cache or draw.
     gboolean ok = !strstr(reply, "\"kind\":\"error\"");
     if (ok)
     {
-        // Both fields are optional in effect: a directory carries no content
-        // state, and `folder_kind` only matters when it is a group folder.
+        // Every field is optional in effect: a directory carries no content
+        // state, only an unpinned directory a folder state, and `folder_kind`
+        // only matters when it is a group folder.
         json_string(reply, "state", st.state, sizeof(st.state));
+        // The needle is `"folder_state":"`, and `"state":"` above cannot match
+        // inside it (a `_`, not a `"`, precedes `state` there), so the two
+        // never read each other's value.
+        json_string(reply, "folder_state", st.folder_state, sizeof(st.folder_state));
         json_string(reply, "folder_kind", st.kind, sizeof(st.kind));
     }
     g_free(reply);

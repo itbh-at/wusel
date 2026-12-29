@@ -339,7 +339,9 @@ Emblem refresh (live, no F5): a menu pin/unpin re-reads the file when the comman
 finishes (`invalidate_extension_info`). A *background* hydration (opening a file →
 cached) is pushed by the daemon: it emits a D-Bus signal
 `at.itbh.Wusel.FileChanged(path)`, which the extension subscribes to and turns
-into the same re-read. The daemon reaches the session bus even when started over
+into the same re-read. Both also re-read the folders above the changed file that
+Nautilus is showing — a folder's emblem summarises what is below it — on a
+slower timer. The daemon reaches the session bus even when started over
 SSH (it falls back to `$XDG_RUNTIME_DIR/bus`).
 
 [NOTE]

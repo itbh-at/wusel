@@ -9,7 +9,9 @@ file's state from the daemon's status socket and adds:
   own icons under `emblems/` since current Adwaita has no suitable stock ones:
   `online-only` → cloud, `cached` → cloud with a check (downloaded, still
   evictable), `pinned` → green check (kept offline), `modified` → up-arrow
-  (pending upload).
+  (pending upload). An unpinned folder shows what is below it: cloud (nothing
+  here), cloud with a half-filled disc (`partial`), cloud with a check (all
+  here); it is refreshed when a file below it changes.
 - **Context-menu actions** (`MenuProvider`): a per-file toggle — *Make Available
   Offline* on an online-only/cached file, *Free Up Space* on a pinned one — which
   runs `wusel pin`/`unpin`. Labels are localized (currently de/en, from the

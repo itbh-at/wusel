@@ -95,6 +95,36 @@ impl From<wusel_core::provider::FileState> for SyncState {
     }
 }
 
+/// An unpinned folder's availability, folded from what is known below it — a
+/// third axis beside [`SyncState`] and [`Kind`], carried only for directories.
+/// Mirrors [`wusel_core::provider::FolderState`].
+///
+/// Not more values of [`SyncState`]: `state` stays absent for an unpinned
+/// directory, as clients already rely on, and a pinned directory keeps
+/// reporting its pin there and carries no `folder_state`. Absent too when the
+/// engine's bounded walk could not decide — never a guess.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum FolderState {
+    /// Nothing known below is here, or the folder was never listed.
+    OnlineOnly,
+    /// Some files below are here, some are not.
+    Partial,
+    /// Every known file below is here (evictable).
+    Cached,
+}
+
+impl From<wusel_core::provider::FolderState> for FolderState {
+    fn from(s: wusel_core::provider::FolderState) -> Self {
+        use wusel_core::provider::FolderState as F;
+        match s {
+            F::OnlineOnly => FolderState::OnlineOnly,
+            F::Partial => FolderState::Partial,
+            F::Cached => FolderState::Cached,
+        }
+    }
+}
+
 /// What *kind* of object this is, for the one distinction a file manager draws
 /// with a badge rather than a sync emblem: a Team/Group folder's root versus an
 /// ordinary folder. A separate axis from [`SyncState`] on purpose — a group
@@ -250,6 +280,10 @@ pub struct Entry {
     /// every ordinary folder.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub state: Option<SyncState>,
+    /// An unpinned directory's folded availability (see [`FolderState`]);
+    /// absent for files, pinned directories, and when undecided.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_state: Option<FolderState>,
     /// Whether this entry is a Team/Group folder root (see [`Kind`]). Named
     /// `folder_kind`, not `kind`, so it never collides with the `kind`
     /// discriminant that tags a [`Response`].
@@ -287,6 +321,10 @@ pub enum Response {
         /// [`Entry::state`]).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         state: Option<SyncState>,
+        /// An unpinned directory's folded availability (see
+        /// [`Entry::folder_state`]).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        folder_state: Option<FolderState>,
         /// Whether the object is a Team/Group folder root (see [`Kind`]). Named
         /// `folder_kind` to avoid colliding with the `kind` response tag.
         #[serde(default)]
@@ -435,6 +473,7 @@ impl Response {
         pinned: bool,
         stale: bool,
         state: Option<SyncState>,
+        folder_state: Option<FolderState>,
         folder_kind: Kind,
         exec: bool,
     ) -> Self {
@@ -449,6 +488,7 @@ impl Response {
             pinned,
             stale,
             state,
+            folder_state,
             folder_kind,
             exec,
         }
@@ -669,6 +709,50 @@ mod tests {
     }
 
     #[test]
+    fn folder_state_rides_beside_an_absent_state() {
+        for (fs, spelling) in [
+            (FolderState::OnlineOnly, "online-only"),
+            (FolderState::Partial, "partial"),
+            (FolderState::Cached, "cached"),
+        ] {
+            assert_eq!(serde_json::to_value(fs).unwrap(), spelling);
+            let node = Response::node(
+                "Photos".into(),
+                true,
+                0,
+                1,
+                "etag".into(),
+                Some(7),
+                false,
+                false,
+                None,
+                Some(fs),
+                Kind::Plain,
+                false,
+            );
+            let v: serde_json::Value = serde_json::from_slice(&node.to_frame().unwrap()).unwrap();
+            assert_eq!(v["folder_state"], spelling);
+            // An unpinned directory still has no `state`: clients that key a
+            // "folder without state" on its absence keep working.
+            assert!(v.get("state").is_none());
+        }
+
+        // An old daemon sends neither field; both read as absent.
+        let old = r#"{"kind":"node","ok":true,"name":"d","is_dir":true,"size":0,"mtime":0,"etag":"","file_id":null}"#;
+        match serde_json::from_str::<Response>(old).unwrap() {
+            Response::Node {
+                state,
+                folder_state,
+                ..
+            } => assert_eq!((state, folder_state), (None, None)),
+            other => panic!("expected a node, got {other:?}"),
+        }
+        let old = r#"{"name":"d","is_dir":true,"size":0,"mtime":0,"file_id":null}"#;
+        let entry: Entry = serde_json::from_str(old).unwrap();
+        assert_eq!(entry.folder_state, None);
+    }
+
+    #[test]
     fn response_shapes_carry_their_discriminant() {
         let node = Response::node(
             "Notes.txt".into(),
@@ -680,6 +764,7 @@ mod tests {
             true,
             true,
             Some(SyncState::PinnedStale),
+            None,
             Kind::Plain,
             true,
         );
@@ -697,6 +782,8 @@ mod tests {
         assert_eq!(v["state"], "pinned-stale");
         assert_eq!(v["folder_kind"], "plain");
         assert_eq!(v["exec"], true);
+        // A file has no folder state: the key is absent, not null.
+        assert!(v.get("folder_state").is_none());
         // The spelling a client's emblem table matches on: hyphenated, and
         // distinct from `pinned`, which is the whole point of the value.
         assert_eq!(
@@ -715,6 +802,7 @@ mod tests {
             pinned: false,
             stale: false,
             state: None,
+            folder_state: None,
             folder_kind: Kind::GroupFolder,
             exec: false,
         }]);

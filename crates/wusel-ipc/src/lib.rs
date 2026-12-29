@@ -457,11 +457,8 @@ fn dispatch(
             };
             match driver.call(object, Intent::Stat) {
                 (Outcome::Ok, wusel_core::runtime::Payload::Node(node)) => {
-                    let (pinned, stale, state, folder_kind) = status_of(driver, &node);
-                    (
-                        node_response(&node, pinned, stale, state, folder_kind),
-                        None,
-                    )
+                    let status = status_of(driver, &node);
+                    (node_response(&node, status), None)
                 }
                 (outcome, _) => (Response::error(failure_kind(outcome)), None),
             }
@@ -474,10 +471,7 @@ fn dispatch(
                 (Outcome::Ok, wusel_core::runtime::Payload::Entries(rows)) => {
                     let entries = rows
                         .iter()
-                        .map(|row| {
-                            let (pinned, stale, state, folder_kind) = status_of(driver, row);
-                            entry_of(row, pinned, stale, state, folder_kind)
-                        })
+                        .map(|row| entry_of(row, status_of(driver, row)))
                         .collect();
                     (Response::entries(entries), None)
                 }
@@ -541,11 +535,8 @@ fn dispatch(
                 },
             ) {
                 (Outcome::Ok, Payload::Node(node)) => {
-                    let (pinned, stale, state, folder_kind) = status_of(driver, &node);
-                    (
-                        node_response(&node, pinned, stale, state, folder_kind),
-                        None,
-                    )
+                    let status = status_of(driver, &node);
+                    (node_response(&node, status), None)
                 }
                 (outcome, _) => (Response::error(failure_kind(outcome)), None),
             }
@@ -610,11 +601,8 @@ fn dispatch(
                 },
             ) {
                 (Outcome::Ok, Payload::Node(node)) => {
-                    let (pinned, stale, state, folder_kind) = status_of(driver, &node);
-                    (
-                        node_response(&node, pinned, stale, state, folder_kind),
-                        None,
-                    )
+                    let status = status_of(driver, &node);
+                    (node_response(&node, status), None)
                 }
                 (outcome, _) => (Response::error(failure_kind(outcome)), None),
             }
@@ -659,55 +647,81 @@ fn pin_state(driver: &Driver, node: &NodeRow) -> (bool, bool) {
     (pinned, stale)
 }
 
-/// Both decoration axes for the wire — one `Intent::State` round-trip carrying
-/// the sync state and the group-folder flag together, because they come from
-/// the same database read. That is the per-object cost a file manager pays for every visible
-/// file's emblem; a client offsets it with a cache the change stream keeps warm
-/// (see the status-protocol ADR under `explanation/`).
+/// The decoration axes for the wire — one `Intent::State` round-trip carrying
+/// the sync state, an unpinned folder's folded state and the group-folder flag
+/// together, because they come from the same engine read. That is the
+/// per-object cost a file manager pays for every visible item's emblem; a
+/// client offsets it with a cache the change stream keeps warm (see the
+/// status-protocol ADR under `explanation/`).
 ///
 /// The engine's state is an `Option` for a reason: a directory has no content of
 /// its own and so no emblem, yet it can still be a group-folder root. So a
 /// missing state falls to the neutral default while the kind travels regardless
-/// — which is the whole point of keeping the two axes apart. The FUSE mount
-/// serves no extended attributes, so this socket is the only place a file
-/// manager reads either axis from.
-fn state_and_kind(driver: &Driver, node: &NodeRow) -> (Option<wire::SyncState>, wire::Kind) {
+/// — which is the whole point of keeping the axes apart. An unpinned directory
+/// gets its emblem from `folder_state` instead, folded from the rows below it,
+/// locally and within a fixed budget. The FUSE mount serves no extended
+/// attributes, so this socket is the only place a file manager reads any axis
+/// from.
+fn state_and_kind(
+    driver: &Driver,
+    node: &NodeRow,
+) -> (
+    Option<wire::SyncState>,
+    Option<wire::FolderState>,
+    wire::Kind,
+) {
     use wusel_core::runtime::Payload;
     match driver.call(wusel_fsm::ObjectId(node.inode), Intent::State) {
-        (Outcome::Ok, Payload::State { state, group_root }) => (
+        (
+            Outcome::Ok,
+            Payload::State {
+                state,
+                folder,
+                group_root,
+            },
+        ) => (
             // `None` stays `None`: the engine means "this object has no content
             // state", and substituting the default would tell a file manager
             // "online-only" about every plain directory.
             state.map(wire::SyncState::from),
+            folder.map(wire::FolderState::from),
             if group_root {
                 wire::Kind::GroupFolder
             } else {
                 wire::Kind::Plain
             },
         ),
-        _ => (None, wire::Kind::Plain),
+        _ => (None, None, wire::Kind::Plain),
     }
 }
 
 /// The whole per-object status a frontend draws: pin/stale, the full sync state,
-/// and the folder kind — the two axes (sync emblem, group-folder badge) plus the
-/// pin booleans an unmigrated client still reads.
-fn status_of(driver: &Driver, node: &NodeRow) -> (bool, bool, Option<wire::SyncState>, wire::Kind) {
-    let (pinned, stale) = pin_state(driver, node);
-    let (state, folder_kind) = state_and_kind(driver, node);
-    (pinned, stale, state, folder_kind)
-}
-
-/// A `node` response from a row's frontend-relevant fields. The status axes
-/// (`pinned`/`stale`/`state`/`folder_kind`) are looked up separately — they are
-/// not columns on the row.
-fn node_response(
-    node: &NodeRow,
+/// an unpinned folder's folded state, and the folder kind — the decoration axes
+/// plus the pin booleans an unmigrated client still reads. A struct rather than
+/// a tuple: five positional values of which two are `bool` are easy to swap.
+struct Status {
     pinned: bool,
     stale: bool,
     state: Option<wire::SyncState>,
+    folder_state: Option<wire::FolderState>,
     folder_kind: wire::Kind,
-) -> Response {
+}
+
+fn status_of(driver: &Driver, node: &NodeRow) -> Status {
+    let (pinned, stale) = pin_state(driver, node);
+    let (state, folder_state, folder_kind) = state_and_kind(driver, node);
+    Status {
+        pinned,
+        stale,
+        state,
+        folder_state,
+        folder_kind,
+    }
+}
+
+/// A `node` response from a row's frontend-relevant fields. The status axes
+/// are looked up separately ([`status_of`]) — they are not columns on the row.
+fn node_response(node: &NodeRow, status: Status) -> Response {
     Response::node(
         node.name.clone(),
         node.is_dir,
@@ -715,10 +729,11 @@ fn node_response(
         node.mtime,
         node.etag.clone(),
         node.file_id,
-        pinned,
-        stale,
-        state,
-        folder_kind,
+        status.pinned,
+        status.stale,
+        status.state,
+        status.folder_state,
+        status.folder_kind,
         node.exec,
     )
 }
@@ -743,15 +758,9 @@ fn split_parent(path: &str) -> Option<(String, String)> {
     Some((parent.to_string(), name.to_string()))
 }
 
-/// One directory child for an `entries` response. `pinned`/`stale` are looked up
-/// per child (they are not columns on the row).
-fn entry_of(
-    node: &NodeRow,
-    pinned: bool,
-    stale: bool,
-    state: Option<wire::SyncState>,
-    folder_kind: wire::Kind,
-) -> Entry {
+/// One directory child for an `entries` response. The status axes are looked
+/// up per child ([`status_of`]) — they are not columns on the row.
+fn entry_of(node: &NodeRow, status: Status) -> Entry {
     Entry {
         name: node.name.clone(),
         is_dir: node.is_dir,
@@ -759,10 +768,11 @@ fn entry_of(
         mtime: node.mtime,
         etag: node.etag.clone(),
         file_id: node.file_id,
-        pinned,
-        stale,
-        state,
-        folder_kind,
+        pinned: status.pinned,
+        stale: status.stale,
+        state: status.state,
+        folder_state: status.folder_state,
+        folder_kind: status.folder_kind,
         exec: node.exec,
     }
 }

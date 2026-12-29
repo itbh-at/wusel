@@ -359,6 +359,33 @@ impl StateDb {
         Ok(rows)
     }
 
+    /// At most `limit` children of a directory, in no particular order.
+    ///
+    /// For a walk with a budget: the `LIMIT` is in the query, so a directory
+    /// of any size costs at most `limit` rows read and held.
+    pub fn children_of_limited(&self, parent: u64, limit: usize) -> Result<Vec<NodeRow>> {
+        let mut stmt = self
+            .conn
+            .prepare(&format!("{SELECT_NODE_COLS_WHERE_PARENT} LIMIT ?2"))?;
+        let limit = i64::try_from(limit).unwrap_or(i64::MAX);
+        let rows = stmt
+            .query_map(rusqlite::params![parent, limit], NodeRow::from_row)?
+            .collect::<std::result::Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Record a directory as listed and empty, without a listing — for one this
+    /// client has just created on the server, which is empty by construction.
+    /// Only a never-listed row is touched: a real listing always wins.
+    pub fn mark_listed_empty(&mut self, inode: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE nodes SET children_loaded = 1, loaded_at = ?2
+             WHERE inode = ?1 AND is_dir = 1 AND children_loaded = 0",
+            rusqlite::params![inode, now_secs() as i64],
+        )?;
+        Ok(())
+    }
+
     /// A single node by inode (root included). `None` if unknown.
     pub fn node_by_inode(&self, inode: u64) -> Result<Option<NodeRow>> {
         let mut stmt = self
@@ -1023,6 +1050,38 @@ mod tests {
             mount_type: String::new(),
             is_mount_root: false,
         }
+    }
+
+    #[test]
+    fn a_limited_listing_reads_no_more_than_its_limit() {
+        let mut db = StateDb::open_in_memory().unwrap();
+        let names: Vec<String> = (0..50).map(|i| format!("f{i:02}")).collect();
+        let entries: Vec<RemoteEntry> = names.iter().map(|n| entry(n, false)).collect();
+        db.reconcile_children(ROOT_INODE, "", &entries).unwrap();
+
+        assert_eq!(db.children_of(ROOT_INODE).unwrap().len(), 50);
+        assert_eq!(db.children_of_limited(ROOT_INODE, 7).unwrap().len(), 7);
+        assert_eq!(db.children_of_limited(ROOT_INODE, 1).unwrap().len(), 1);
+        assert_eq!(db.children_of_limited(ROOT_INODE, 80).unwrap().len(), 50);
+        assert!(db.children_of_limited(ROOT_INODE, 0).unwrap().is_empty());
+    }
+
+    #[test]
+    fn a_created_directory_can_be_marked_listed_and_a_file_cannot() {
+        let mut db = StateDb::open_in_memory().unwrap();
+        db.reconcile_children(ROOT_INODE, "", &[entry("New", true), entry("f", false)])
+            .unwrap();
+        let new = db.child_by_name(ROOT_INODE, "New").unwrap().unwrap();
+        let f = db.child_by_name(ROOT_INODE, "f").unwrap().unwrap();
+        assert!(!db.children_loaded(new.inode).unwrap());
+
+        db.mark_listed_empty(new.inode).unwrap();
+        assert!(db.children_loaded(new.inode).unwrap());
+        assert!(!db.dir_needs_reload(new.inode, 3600, 0, 0).unwrap());
+
+        // A file is never a listed directory.
+        db.mark_listed_empty(f.inode).unwrap();
+        assert!(!db.children_loaded(f.inode).unwrap());
     }
 
     #[test]

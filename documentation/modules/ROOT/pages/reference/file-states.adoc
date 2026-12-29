@@ -67,8 +67,45 @@ See xref:explanation/concurrency.adoc#_the_policy_not_a_boolean[the policy] for 
 when the connection's cost cannot be established.
 
 The engine guarantees this read is local and network-free, so a file manager
-may query it for every visible file. Directories report a value only when
-pinned.
+may query it for every visible file. A directory reports a `state` only when
+pinned (`pinned`); an unpinned one reports a `folder_state` instead (see
+<<_folders>>).
+
+== Folders
+
+A folder has no content of its own, so an unpinned one carries no `state`.
+It carries a separate `folder_state`, folded from what is known below it:
+
+[cols="1,3"]
+|===
+|Value |Meaning
+
+|`online-only` |Nothing known below is here, or the folder was never listed. Opening anything in it costs the network.
+|`partial`     |Some files below are here, some are not.
+|`cached`      |Every known file below is here — evictable, since nothing is pinned. Also an empty folder.
+|===
+
+A pinned folder keeps reporting `state: pinned` and has no `folder_state`.
+
+How the value is folded, all from the local state database and cache:
+
+* A file counts as *here* when its own state is `cached`, `pinned`,
+  `pinned-stale`, `modified`, `uploading` or `sync-error`, and as *missing* when
+  it is `online-only` or `pinned-pending`.
+* A subfolder never listed counts as missing, without looking further: what is
+  in it is unknown, so opening it costs the network. When the mount creates a
+  folder and the immediate parent listing confirms it, the folder counts as
+  listed and empty (`cached`). Files added by another client then appear on
+  revalidation. If that parent listing fails, the folder stays unknown until
+  its own contents are listed.
+* A local-only file with no upload queued — an ignored lock file, a create not
+  yet flushed — is skipped.
+* The walk ends at the first file of the other kind: that is `partial`.
+* It reads at most 1024 entries. A folder whose subtree is larger and uniform
+  so far reports no `folder_state` at all rather than a guess.
+
+`modified`, `uploading` and `sync-error` below a folder are not shown on the
+folder; they count as here.
 
 IMPORTANT: The state describes where a file *is*, not what it is, so it is only
 meaningful **inside the mount** — which is why it is asked of the engine rather
@@ -99,6 +136,19 @@ image::wusel-nautilus.png[Nautilus showing a Wusel mount in the sidebar and thre
 |`uploading`   |A white up-arrow over a baseline, on blue — on its way to the server.
 |`sync-error`  |A white exclamation mark on red — the upload failed and needs attention.
 |===
+
+An unpinned folder shows its `folder_state`:
+
+[cols="1,3"]
+|===
+|Folder state |Emblem
+
+|`online-only` |A cloud, as for an online-only file.
+|`partial`     |A cloud with a half-filled blue disc — some of it is downloaded.
+|`cached`      |A cloud with a check, as for a cached file.
+|===
+
+A folder's emblem follows changes below it within about a second.
 
 A Team or Group folder root additionally carries a blue emblem with two people,
 next to its state emblem.

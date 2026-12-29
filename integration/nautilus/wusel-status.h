@@ -22,14 +22,18 @@
 
 #include <glib.h>
 
-// One object's status, as the socket reports it. Both strings are the wire's
-// own spellings, and the emblem table maps them directly.
+// One object's status, as the socket reports it. All strings are the wire's
+// own spellings, and the emblem tables map them directly.
 typedef struct
 {
-    // "online-only" | "cached" | "pinned" | "pinned-stale" | "modified" |
-    // "uploading" | "sync-error", or empty when the object has no content state
-    // (a plain directory).
+    // "online-only" | "cached" | "pinned" | "pinned-pending" | "pinned-stale" |
+    // "modified" | "uploading" | "sync-error", or empty when the object has no
+    // content state (an unpinned directory).
     char state[24];
+    // An unpinned directory's state, folded from what is known below it:
+    // "online-only" | "partial" | "cached". Empty for a file, a pinned
+    // directory, a folder too large to decide, or a daemon that predates it.
+    char folder_state[24];
     // "group_folder" for a Team/Group folder's root, else "plain".
     char kind[24];
 } WuselStatus;

@@ -70,18 +70,24 @@ async fn mkcol_is_idempotent_over_http() {
     let dav = client_for(&mock.addr);
 
     // First create: the collection did not exist → succeeds and appears on disk.
-    dav.mkcol("Reports")
-        .await
-        .expect("first MKCOL creates the directory");
+    assert!(
+        dav.mkcol("Reports")
+            .await
+            .expect("first MKCOL creates the directory"),
+        "reported as created"
+    );
     assert!(fixture.join("Reports").is_dir(), "the directory is created");
 
     // Second create: the server answers 405 (already exists). It must still
     // succeed — re-creating a folder that is already there (the File Provider
     // reimport re-runs create-item on server-backed folders) is a no-op, not the
     // failure that once left the item wedged with a stuck upload error.
-    dav.mkcol("Reports")
-        .await
-        .expect("MKCOL on an existing collection is an idempotent success");
+    assert!(
+        !dav.mkcol("Reports")
+            .await
+            .expect("MKCOL on an existing collection is an idempotent success"),
+        "reported as already there"
+    );
 
     std::fs::remove_dir_all(&base).ok();
 }
