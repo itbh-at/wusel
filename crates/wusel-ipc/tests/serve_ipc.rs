@@ -184,7 +184,7 @@ fn browses_and_reads_over_the_socket() {
     let mut writer = BufWriter::new(stream);
 
     // enumerate("/") — the fixture's entries are both there, each with the
-    // server's stable file id (the mock reports one per path).
+    // server's stable file id (the mock reports one per file).
     let notes_file_id = match enumerate(&mut reader, &mut writer, "/") {
         Response::Entries { ok, entries } => {
             assert!(ok);
