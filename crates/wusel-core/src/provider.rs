@@ -832,7 +832,7 @@ pub fn run_conflict_resolution(
     scratch: &std::path::Path,
     size: u64,
 ) -> Result<()> {
-    if settle_false_conflict(ctx, state, node, scratch, size)? {
+    if settle_false_conflict(ctx, state, node, base_etag, scratch, size)? {
         return Ok(());
     }
     if ctx.text_merge {
@@ -931,14 +931,16 @@ fn settle_false_conflict(
     ctx: &WriteContext,
     state: &mut StateDb,
     node: &NodeRow,
+    base_etag: &str,
     scratch: &std::path::Path,
     size: u64,
 ) -> Result<bool> {
     let Some((server_size, server_etag)) = ctx.rt.block_on(ctx.dav.remote_meta(&node.path))? else {
         return Ok(false); // gone again — nothing of ours to settle against
     };
-    // We held no version of it, so this upload was creating the file.
-    let creating = node.file_id.is_none() && node.etag.is_empty();
+    // Our bytes were made from no version of it, so this upload was creating the
+    // file. Not asked of the row, which a listing may have told of what is there.
+    let creating = base_etag.is_empty();
     let (etag, how) = if server_size == size && same_bytes(ctx, &node.path, scratch)? {
         (server_etag, "the server already holds these bytes")
     } else if creating && server_size == 0 {

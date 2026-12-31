@@ -11,7 +11,9 @@
 
 use wusel_fsm::registry::Facts;
 use wusel_fsm::script::{advance, start, Next};
-use wusel_fsm::{Completion, Failure, Intent, Job, NodeFacts, ObjectId, Precondition, RequestId};
+use wusel_fsm::{
+    Completion, Failure, Intent, Job, NodeFacts, ObjectId, Precondition, RequestId, UNKNOWN_VERSION,
+};
 
 const OBJ: ObjectId = ObjectId(42);
 const REQ: RequestId = RequestId(1);
@@ -174,7 +176,8 @@ fn a_publish_commits_answers_then_uploads_records_stores_clears_discards() {
         Next::Do(Job::RecordVersion {
             object: OBJ,
             etag: "v2".into(),
-            size: 8192
+            size: 8192,
+            ours: true,
         })
     );
 
@@ -363,30 +366,47 @@ fn an_object_never_sent_asserts_that_it_is_absent() {
     );
 }
 
+/// What an upload asserts whose buffer was made from `base`, for an object the row
+/// says is there at version `etag`.
+fn precondition_for(base: &str, etag: &str) -> Precondition {
+    let facts = Facts {
+        base_etag: base.into(),
+        ..buffered(true)
+    };
+    let (flow, _) = start(OBJ, Intent::Publish, REQ, &facts);
+    let Completion::Node(node) = file(9, false) else {
+        unreachable!()
+    };
+    let node = Completion::Node(NodeFacts {
+        etag: etag.into(),
+        ..node
+    });
+    let (flow, _) = advance(flow, node, &facts); // -> MarkPending
+    let (flow, _) = advance(flow, Completion::Done, &facts); // -> AnswerThen(BufferSize)
+    match advance(flow, Completion::Size(9), &facts).1 {
+        Next::Do(Job::Upload { precondition, .. }) => precondition,
+        other => panic!("an upload was due, not {other:?}"),
+    }
+}
+
 #[test]
 fn an_object_of_unknown_version_uploads_unconditionally() {
     // It exists, but we do not know what we started from. Claiming absence here
-    // would report an ordinary save as a conflict.
-    let facts = Facts {
-        buffer_open: true,
-        buffer_dirty: true,
-        ignored: false,
-        base_etag: String::new(),
-        pending_mtime: None,
-    };
-    let (flow, _) = start(OBJ, Intent::Publish, REQ, &facts);
-    let (flow, _) = advance(flow, file(9, false), &facts); // -> MarkPending
-    let (flow, _) = advance(flow, Completion::Done, &facts); // -> AnswerThen(BufferSize)
-    let (_, next) = advance(flow, Completion::Size(9), &facts);
-    assert_eq!(
-        next,
-        Next::Do(Job::Upload {
-            object: OBJ,
-            size: 9,
-            precondition: Precondition::Unconditional,
-            mtime: None,
-        })
-    );
+    // would report an ordinary save as a conflict — also when a listing has told
+    // the row of a version since.
+    for etag in ["", "listed"] {
+        assert_eq!(
+            precondition_for(UNKNOWN_VERSION, etag),
+            Precondition::Unconditional
+        );
+    }
+}
+
+#[test]
+fn a_creation_never_replaces_the_version_somebody_else_made() {
+    // The row has a version, the buffer was made from none: the file there is
+    // not ours. Resolving that conflict was cut short, so it has to come again.
+    assert_eq!(precondition_for("", "theirs"), Precondition::MustNotExist);
 }
 
 // --- write -----------------------------------------------------------------

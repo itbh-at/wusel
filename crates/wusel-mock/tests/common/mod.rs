@@ -294,6 +294,20 @@ impl Engine {
         }
     }
 
+    /// Wait until the syncer has listed a file that appeared on the server.
+    pub fn wait_until_listed(&mut self, path: &str) {
+        let push = self.sync_trigger();
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(15);
+        while self.resolve(path).unwrap().is_none() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the syncer never listed {path}"
+            );
+            push();
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+    }
+
     pub fn sync_trigger(&self) -> impl Fn() {
         let tx = self.provider.sync_trigger();
         move || {

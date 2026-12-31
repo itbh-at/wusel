@@ -509,6 +509,30 @@ impl WebDavClient {
         Ok(())
     }
 
+    /// Deletes a file only if it is still at version `etag`. `Ok(false)` means it is
+    /// not, and it was left alone. Gone already counts as deleted.
+    ///
+    /// A plain `If-Match` is right here: sabre/dav evaluates it against the request
+    /// URL for every method, and that is the file itself.
+    pub async fn delete_version(&self, path: &str, etag: &str) -> Result<bool> {
+        tracing::debug!(%path, %etag, "DELETE (conditional)");
+        let req = self
+            .http
+            .delete(self.url_for(path, false)?)
+            .basic_auth(&self.login_name, Some(&self.app_password));
+        let pre = Precondition::Match(etag.to_string());
+        let resp = self.send(apply_precondition(req, &pre)).await?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(true),
+            // For a missing file sabre answers `If-Match` with a 412 as well.
+            reqwest::StatusCode::PRECONDITION_FAILED => Ok(self.remote_meta(path).await?.is_none()),
+            _ => {
+                resp.error_for_status()?;
+                Ok(true)
+            }
+        }
+    }
+
     /// URL under the chunked-upload endpoint (`/remote.php/dav/uploads/{user}`).
     fn uploads_url(&self, rel: &str) -> Result<Url> {
         let uploads_base = self.base.replacen("/dav/files/", "/dav/uploads/", 1);
@@ -693,10 +717,67 @@ impl WebDavClient {
         Ok(())
     }
 
-    /// Moves (renames) `from` to `to`. The `Destination` header is the full URL
-    /// of the target, per WebDAV.
+    /// Moves (renames) `from` to `to`, which has to be free: [`Error::Exists`] if
+    /// it is not.
+    ///
+    /// Never "overwrite allowed" for a file: sabre/dav then deletes the target
+    /// first, whatever version it holds, and with it the target's file id, shares
+    /// and versions. Replacing a file's content is what an upload is for.
     pub async fn move_(&self, from: &str, to: &str, is_dir: bool) -> Result<()> {
-        tracing::debug!(%from, %to, is_dir, "MOVE");
+        let sent = self.send_move(from, to, is_dir, "F").await;
+        let error = match sent.and_then(|resp| Ok(resp.error_for_status()?)) {
+            Ok(_) => return Ok(()),
+            Err(e) => e,
+        };
+        // A MOVE whose answer was lost on a dropped connection is sent again (see
+        // `send_retrying`) and then finds its own result in the way, or nothing
+        // left to move. The latter is the tell-tale, whatever the answer says.
+        let refused = matches!(
+            error,
+            Error::HttpStatus {
+                status: 404 | 412,
+                ..
+            }
+        );
+        if refused || error.is_server_fault() {
+            match self.has_moved(from, to).await {
+                Ok(true) => return Ok(()),
+                // Refused, perhaps by our own result: that must not pass for an
+                // answer.
+                Err(e) if refused => return Err(e),
+                _ => {}
+            }
+        }
+        match error {
+            Error::HttpStatus { status: 412, .. } => Err(Error::Exists),
+            e => Err(e),
+        }
+    }
+
+    /// Whether a `MOVE` that reported a failure took effect after all: there is
+    /// nothing left at `from`, and something at `to`.
+    async fn has_moved(&self, from: &str, to: &str) -> Result<bool> {
+        Ok(self.remote_meta(from).await?.is_none() && self.remote_meta(to).await?.is_some())
+    }
+
+    /// Like [`move_`](Self::move_), but deletes what is at `to` first. Only for a
+    /// target the caller has just seen to hold nothing — an empty directory.
+    pub async fn move_replacing(&self, from: &str, to: &str, is_dir: bool) -> Result<()> {
+        self.send_move(from, to, is_dir, "T")
+            .await?
+            .error_for_status()?;
+        Ok(())
+    }
+
+    /// The `Destination` header is the full URL of the target, per WebDAV.
+    async fn send_move(
+        &self,
+        from: &str,
+        to: &str,
+        is_dir: bool,
+        overwrite: &str,
+    ) -> Result<reqwest::Response> {
+        tracing::debug!(%from, %to, is_dir, overwrite, "MOVE");
         let dest = self.url_for(to, is_dir)?;
         self.send(
             self.http
@@ -706,11 +787,9 @@ impl WebDavClient {
                 )
                 .basic_auth(&self.login_name, Some(&self.app_password))
                 .header("Destination", dest.as_str())
-                .header("Overwrite", "T"),
+                .header("Overwrite", overwrite),
         )
-        .await?
-        .error_for_status()?;
-        Ok(())
+        .await
     }
 }
 

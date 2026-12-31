@@ -28,7 +28,8 @@ pub struct Buffer {
     /// uploaded.
     pub dirty: bool,
     /// The version the buffer was based on — the precondition a later upload
-    /// asserts. Empty means "never seen on the server".
+    /// asserts. Empty means "created here, never on the server", and
+    /// [`crate::UNKNOWN_VERSION`] "there, but nobody knows at which version".
     pub base_etag: String,
     /// An mtime set through `setattr`, to travel with the next upload so
     /// `cp -p` preserves timestamps.
@@ -129,6 +130,14 @@ impl Registry {
     pub fn mark_dirty(&mut self, object: ObjectId) {
         if let Some(b) = self.buffers.get_mut(&object) {
             b.dirty = true;
+        }
+    }
+
+    /// The buffer's content is on the server, so a publish has nothing to send
+    /// until the next write.
+    pub fn mark_clean(&mut self, object: ObjectId) {
+        if let Some(b) = self.buffers.get_mut(&object) {
+            b.dirty = false;
         }
     }
 

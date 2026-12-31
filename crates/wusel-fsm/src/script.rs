@@ -14,7 +14,9 @@
 //! else blocks on it, and its completion comes back as an argument.
 
 use crate::registry::Facts;
-use crate::{Completion, Failure, Intent, Job, NodeFacts, ObjectId, Precondition, RequestId};
+use crate::{
+    Completion, Failure, Intent, Job, NodeFacts, ObjectId, Precondition, RequestId, UNKNOWN_VERSION,
+};
 
 /// Where a running operation stands.
 ///
@@ -44,6 +46,17 @@ pub struct Carry {
     pub node: NodeFacts,
     pub size: u64,
     pub etag: String,
+    /// A rename took the place of a file on the server by updating its content;
+    /// `etag` and `size` say what that file holds now, `landed` whether that is
+    /// ours.
+    pub replaced: bool,
+    pub landed: bool,
+    /// The version of the file a rename lands on that may be replaced. The machine
+    /// fills it in: that file's buffer, which may know better than the state, is
+    /// not among the facts of the flow's own object.
+    pub target_base: String,
+    /// The base the pending record of this upload names.
+    pub committed_base: String,
 }
 
 /// Which step of its script a flow is on.
@@ -90,6 +103,7 @@ pub enum Step {
     PubNode,
     PubCommit,
     PubSize,
+    PubRebase,
     PubUpload,
     PubConflict,
     PubRecord,
@@ -109,8 +123,11 @@ pub enum Step {
     MovNode,
     // Relocate — on the child: the move itself.
     RelNode,
+    RelTarget,
+    MovReplace,
     MovRemote,
     MovRows,
+    MovVersion,
     // A Remove or Move parked on its parent while the hand-over runs.
     Handover,
     // Refresh — the server said this changed.
@@ -308,6 +325,7 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
             && matches!(
                 flow.step,
                 Step::PubSize
+                    | Step::PubRebase
                     | Step::PubUpload
                     | Step::PubConflict
                     | Step::PubRecord
@@ -636,6 +654,7 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
                     // the buffer durable — so `flush` can be answered before the
                     // bytes reach the server.
                     flow.step = Step::PubCommit;
+                    flow.carry.committed_base = facts.base_etag.clone();
                     Next::Do(Job::MarkPending {
                         object,
                         base_etag: facts.base_etag.clone(),
@@ -663,16 +682,28 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
         Step::PubSize => match completion {
             Completion::Size(size) => {
                 flow.carry.size = size;
-                flow.step = Step::PubUpload;
-                Next::Do(Job::Upload {
-                    object,
-                    size,
-                    precondition: precondition(&flow.carry.node, facts),
-                    mtime: facts.pending_mtime,
-                })
+                if flow.carry.committed_base == facts.base_etag {
+                    flow.step = Step::PubUpload;
+                    upload(object, size, facts)
+                } else {
+                    // The file it replaces has landed since the commit. The
+                    // record has to say so too, or an upload resumed after a
+                    // restart would collide with our own earlier save.
+                    flow.carry.committed_base = facts.base_etag.clone();
+                    flow.step = Step::PubRebase;
+                    Next::Do(Job::MarkPending {
+                        object,
+                        base_etag: facts.base_etag.clone(),
+                        mtime: facts.pending_mtime,
+                    })
+                }
             }
             _ => wrong_completion(),
         },
+        Step::PubRebase => {
+            flow.step = Step::PubUpload;
+            upload(object, flow.carry.size, facts)
+        }
         Step::PubConflict => {
             // The sub-script recorded the version, stored the bytes and
             // reconciled the parent itself — whichever way it resolved. All
@@ -685,7 +716,12 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
                 flow.carry.etag = etag.clone();
                 flow.carry.size = size;
                 flow.step = Step::PubRecord;
-                Next::Do(Job::RecordVersion { object, etag, size })
+                Next::Do(Job::RecordVersion {
+                    object,
+                    etag,
+                    size,
+                    ours: true,
+                })
             }
             Completion::Rejected => {
                 // 412: somebody changed it since we based our edit on it. The
@@ -850,30 +886,90 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
                     to_parent, to_name, ..
                 },
             ) => {
-                let (found, materialised) = (n.found, n.materialised);
+                let found = n.found;
                 flow.carry.node = n;
-                let (to_parent, to_name) = (*to_parent, to_name.clone());
+                let (parent, name) = (*to_parent, to_name.clone());
                 if !found {
                     // Removed while this waited its turn.
                     Next::Fail(Failure::NotFound)
-                } else if materialised {
-                    flow.step = Step::MovRemote;
-                    Next::Do(Job::MoveRemote {
-                        object,
-                        to_parent,
-                        to_name,
-                    })
                 } else {
+                    // What a rename does depends on what it lands on.
+                    flow.step = Step::RelTarget;
+                    Next::Do(Job::ReadTarget {
+                        parent,
+                        name,
+                        by: object,
+                    })
+                }
+            }
+            _ => wrong_completion(),
+        },
+        Step::RelTarget => match (completion, &flow.intent) {
+            (
+                Completion::Target { node: target, .. },
+                Intent::Relocate {
+                    to_parent, to_name, ..
+                },
+            ) => {
+                let (to_parent, to_name) = (*to_parent, to_name.clone());
+                let mover = &flow.carry.node;
+                let onto_file = target.found && !target.dir && target.id != object;
+                if target.found && target.dir && !mover.dir {
+                    Next::Fail(Failure::WrongKind)
+                } else if onto_file && !target.writable {
+                    // Taking a document's name is writing it, whichever way an
+                    // editor chooses to save.
+                    Next::Fail(Failure::NotWritable)
+                } else if !mover.materialised {
                     // Never published, so the rename is ours alone and the later
-                    // publish sends it under the new name. This is the
-                    // office-suite atomic save.
+                    // publish sends it under the new name — asserting the version
+                    // it replaces, which the machine hands to its buffer. This is
+                    // the office-suite atomic save.
                     flow.step = Step::MovRows;
                     Next::Do(Job::MoveRows {
                         object,
                         to_parent,
                         to_name,
                     })
+                } else if onto_file && target.materialised && !mover.dir {
+                    // The same save, except that the temporary already reached the
+                    // server: update the document from it, then drop it there.
+                    flow.step = Step::MovReplace;
+                    Next::Do(Job::ReplaceRemote {
+                        object,
+                        target: target.id,
+                        precondition: precondition(&flow.carry.target_base),
+                        edit_of: facts.buffer_dirty.then(|| facts.base_etag.clone()),
+                    })
+                } else {
+                    flow.step = Step::MovRemote;
+                    Next::Do(Job::MoveRemote {
+                        object,
+                        to_parent,
+                        to_name,
+                    })
                 }
+            }
+            _ => wrong_completion(),
+        },
+        Step::MovReplace => match (&completion, &flow.intent) {
+            (
+                Completion::Uploaded { etag, size } | Completion::Resolved { etag, size },
+                Intent::Relocate {
+                    to_parent, to_name, ..
+                },
+            ) => {
+                let (to_parent, to_name) = (*to_parent, to_name.clone());
+                flow.carry.replaced = true;
+                flow.carry.landed = matches!(completion, Completion::Uploaded { .. });
+                flow.carry.etag = etag.clone();
+                flow.carry.size = *size;
+                flow.step = Step::MovRows;
+                Next::Do(Job::MoveRows {
+                    object,
+                    to_parent,
+                    to_name,
+                })
             }
             _ => wrong_completion(),
         },
@@ -891,7 +987,20 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
             }
             _ => wrong_completion(),
         },
-        Step::MovRows => Next::Done,
+        Step::MovRows => {
+            if flow.carry.replaced {
+                flow.step = Step::MovVersion;
+                Next::Do(Job::RecordVersion {
+                    object,
+                    etag: flow.carry.etag.clone(),
+                    size: flow.carry.size,
+                    ours: flow.carry.landed,
+                })
+            } else {
+                Next::Done
+            }
+        }
+        Step::MovVersion => Next::Done,
 
         // --- Refresh -------------------------------------------------------
         Step::RefNode => match completion {
@@ -977,19 +1086,28 @@ fn write_bytes(intent: &Intent, object: ObjectId) -> Next {
     }
 }
 
-/// What we may assert about the server for this upload.
-fn precondition(node: &NodeFacts, facts: &Facts) -> Precondition {
-    if !node.materialised {
-        // It has never been there, so claiming so is exactly right — and it is
-        // what turns a racing creation of the same name into a conflict we
-        // resolve rather than an overwrite nobody notices.
-        Precondition::MustNotExist
-    } else if facts.base_etag.is_empty() {
-        // It exists but we do not know which version we started from. Asserting
-        // absence here would report an ordinary save as a conflict.
-        Precondition::Unconditional
-    } else {
-        Precondition::Match(facts.base_etag.clone())
+/// Send the buffer, `size` bytes of it, to the server.
+fn upload(object: ObjectId, size: u64, facts: &Facts) -> Next {
+    Next::Do(Job::Upload {
+        object,
+        size,
+        precondition: precondition(&facts.base_etag),
+        mtime: facts.pending_mtime,
+    })
+}
+
+/// What an upload may assert about the server, given the version its content was
+/// made from.
+///
+/// The row is not asked: a listing may have told it of a version this content
+/// knows nothing of, and a file created here whose name somebody else has taken
+/// since is a conflict to resolve, not a version to replace.
+fn precondition(base_etag: &str) -> Precondition {
+    match base_etag {
+        "" => Precondition::MustNotExist,
+        // Asserting absence here would report an ordinary save as a conflict.
+        UNKNOWN_VERSION => Precondition::Unconditional,
+        etag => Precondition::Match(etag.to_string()),
     }
 }
 

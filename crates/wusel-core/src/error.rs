@@ -52,6 +52,10 @@ pub enum Error {
     #[error("not found on the server")]
     NotFound,
 
+    /// The name is taken on the server and must not be replaced.
+    #[error("already exists on the server")]
+    Exists,
+
     #[error("{0}")]
     Other(String),
 }

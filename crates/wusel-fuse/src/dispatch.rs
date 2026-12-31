@@ -41,6 +41,9 @@ pub fn errno_for(failure: Failure) -> Errno {
         Failure::Stale => Errno::ESTALE,
         Failure::WrongKind => Errno::EISDIR,
         Failure::NotWritable => Errno::EACCES,
+        // For a directory in the way, `rename(2)` allows this in place of
+        // ENOTEMPTY.
+        Failure::Exists => Errno::EEXIST,
         Failure::Invalid => Errno::EINVAL,
         Failure::Io => Errno::EIO,
         // A read the caller gave up on. It is dead and will not see this, but the

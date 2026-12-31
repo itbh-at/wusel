@@ -212,7 +212,10 @@ struct Request {
     body: Vec<u8>,
     /// The `Destination` header (for `MOVE`), verbatim.
     destination: Option<String>,
-    /// The `If-Match` header (for conditional `PUT`/`MOVE`), verbatim (quoted).
+    /// The `Overwrite` header (for `MOVE`); absent means allowed (RFC 4918).
+    overwrite: bool,
+    /// The `If-Match` header (for conditional `PUT`/`MOVE`/`DELETE`), verbatim
+    /// (quoted).
     if_match: Option<String>,
     /// The `If-None-Match` header (for conditional `PUT`/`MOVE`), verbatim.
     /// Almost always `*` from our client ("the target must not exist yet").
@@ -271,7 +274,7 @@ async fn handle_conn(mut stream: TcpStream, cfg: &Config) -> std::io::Result<()>
         "GET" | "HEAD" => get(&mut stream, &req, &fs_path).await,
         "PUT" => put(&mut stream, cfg, &req, &fs_path).await,
         "MKCOL" => mkcol(&mut stream, cfg, &req, &fs_path).await,
-        "DELETE" => delete(&mut stream, &fs_path).await,
+        "DELETE" => delete(&mut stream, &req, &fs_path).await,
         "MOVE" => move_(&mut stream, cfg, &req, &fs_path).await,
         _ => {
             respond(
@@ -683,7 +686,22 @@ async fn mkcol(
 }
 
 /// DELETE: remove a file or directory subtree.
-async fn delete(stream: &mut TcpStream, fs_path: &Path) -> std::io::Result<()> {
+///
+/// Conditional like every other method (sabre checks the preconditions before it
+/// dispatches). A collection has no ETag there, so `If-Match` never matches one.
+async fn delete(stream: &mut TcpStream, req: &Request, fs_path: &Path) -> std::io::Result<()> {
+    let refused = !precondition_ok(req, fs_path)
+        || (fs_path.is_dir() && req.if_match.as_deref().is_some_and(|v| v != "*"));
+    if refused {
+        return respond(
+            stream,
+            "412 Precondition Failed",
+            "text/plain",
+            &[],
+            b"conflict",
+        )
+        .await;
+    }
     let result = if fs_path.is_dir() {
         std::fs::remove_dir_all(fs_path)
     } else {
@@ -695,7 +713,15 @@ async fn delete(stream: &mut TcpStream, fs_path: &Path) -> std::io::Result<()> {
     }
 }
 
+/// How many `MOVE`s replaced something that was there. On a real server each of
+/// them costs the replaced file its id, shares and versions, so a test asserts
+/// that a save caused none. See [`ROOT_LISTINGS`] for why a static is sound.
+pub static REPLACING_MOVES: AtomicUsize = AtomicUsize::new(0);
+
 /// MOVE: rename to the `Destination` (a full URL under the user root).
+///
+/// Allowed to overwrite, it does what sabre/dav does: it **deletes** the
+/// destination — a whole tree, if it is one — and then moves the source there.
 async fn move_(
     stream: &mut TcpStream,
     cfg: &Config,
@@ -716,6 +742,16 @@ async fn move_(
         return respond(stream, "403 Forbidden", "text/plain", &[], b"forbidden").await;
     }
     let dest_path = cfg.root.join(&dest_rel);
+    if !req.overwrite && dest_path.exists() {
+        return respond(
+            stream,
+            "412 Precondition Failed",
+            "text/plain",
+            &[],
+            b"the destination exists",
+        )
+        .await;
+    }
     // A failure to create the destination's parent is a server-side problem
     // (500), unlike the rename below, where a missing *source* is the client's
     // (404) — but only a missing one: any other rename failure is ours again.
@@ -724,7 +760,37 @@ async fn move_(
             return respond_io_error(stream, &e).await;
         }
     }
+    if fs_path.exists() && dest_path.exists() {
+        REPLACING_MOVES.fetch_add(1, Ordering::SeqCst);
+        let removed = if dest_path.is_dir() {
+            std::fs::remove_dir_all(&dest_path)
+        } else {
+            std::fs::remove_file(&dest_path)
+        };
+        if let Err(e) = removed {
+            return respond_io_error(stream, &e).await;
+        }
+    }
     match std::fs::rename(fs_path, &dest_path) {
+        // Test-only fault injection, as for a `PUT`: the first MOVE to a
+        // `*.lost-once` name has taken effect, and is answered as a failure.
+        Ok(())
+            if dest_rel.ends_with(".lost-once")
+                && cfg
+                    .lost_once
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .insert(dest_rel.clone()) =>
+        {
+            respond(
+                stream,
+                "504 Gateway Timeout",
+                "text/plain",
+                &[],
+                b"injected lost answer",
+            )
+            .await
+        }
         Ok(()) => respond(stream, "201 Created", "text/plain", &[], b"").await,
         Err(e) => respond_missing_or_io_error(stream, &e).await,
     }
@@ -779,6 +845,7 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
     let mut destination = None;
     let mut if_match = None;
     let mut if_none_match = None;
+    let mut overwrite = true;
     let mut oc_mtime = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -790,6 +857,7 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
             "range" => range = parse_range(value),
             "content-length" => content_length = value.parse().unwrap_or(0),
             "destination" => destination = Some(value.to_string()),
+            "overwrite" => overwrite = !value.eq_ignore_ascii_case("f"),
             "if-match" => if_match = Some(value.to_string()),
             "if-none-match" => if_none_match = Some(value.to_string()),
             "x-oc-mtime" => oc_mtime = value.parse().ok(),
@@ -829,6 +897,7 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
         destination,
         if_match,
         if_none_match,
+        overwrite,
         upload_rel,
         oc_mtime,
     }))
@@ -1359,6 +1428,7 @@ mod tests {
             destination: None,
             if_match: if_match.map(str::to_string),
             if_none_match: if_none_match.map(str::to_string),
+            overwrite: true,
             upload_rel: None,
             oc_mtime: None,
         }
