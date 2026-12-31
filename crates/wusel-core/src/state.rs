@@ -593,21 +593,29 @@ impl StateDb {
     }
 
     /// Delete every file node that was never materialised on the server (no file
-    /// id). Called at startup, alongside wiping the scratch dir: a local-only file
-    /// (a deferred create or an ignored file) whose write buffer is gone is dead,
-    /// and would otherwise linger forever (reconcile deliberately preserves
-    /// file-id-less nodes). Directories are untouched (they always have a file id
+    /// id). Called when the engine starts, alongside wiping the scratch dir: a
+    /// local-only file (a deferred create or an ignored file) whose write buffer is
+    /// gone is dead, and would otherwise linger forever (reconcile deliberately
+    /// preserves file-id-less nodes). Directories are untouched (they always have a file id
     /// once listed; the root has none but is excluded).
     pub fn remove_unmaterialized_files(&self) -> Result<()> {
         // A never-materialised file with a pending upload is a deferred create
         // committed on close but not yet sent — the async write-back must keep
         // it, or the change is lost at the next start.
-        self.conn.execute(
-            "DELETE FROM nodes
+        const LEFTOVER: &str = "FROM nodes
              WHERE file_id IS NULL AND is_dir = 0 AND inode != ?1
-               AND inode NOT IN (SELECT object_id FROM pending_uploads)",
+               AND inode NOT IN (SELECT object_id FROM pending_uploads)";
+        // Look first: a DELETE needs the write lock even when it matches nothing,
+        // and a start must not wait for whoever holds that (see `open_existing`).
+        let any: bool = self.conn.query_row(
+            &format!("SELECT EXISTS (SELECT 1 {LEFTOVER})"),
             [ROOT_INODE],
+            |r| r.get(0),
         )?;
+        if any {
+            self.conn
+                .execute(&format!("DELETE {LEFTOVER}"), [ROOT_INODE])?;
+        }
         Ok(())
     }
 

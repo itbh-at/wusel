@@ -16,6 +16,8 @@
 //! process — and then a write job is submitted, which parks the writer thread
 //! on that lock for its whole busy timeout. Only then is the read submitted.
 
+mod common;
+
 use std::sync::mpsc::RecvTimeoutError;
 use std::sync::Arc;
 use std::time::Duration;
@@ -46,12 +48,7 @@ impl ContentSource for NoContent {
 fn seeded_db(dir: &std::path::Path) -> (std::path::PathBuf, ObjectId) {
     let path = dir.join("state.sqlite");
     let mut db = StateDb::open(&path).expect("open the state database");
-    db.insert_local_file(wusel_core::state::ROOT_INODE, "doc.odt")
-        .expect("insert a file to look at");
-    let node = db
-        .child_by_name(wusel_core::state::ROOT_INODE, "doc.odt")
-        .expect("look the file up")
-        .expect("the file we just inserted");
+    let node = common::seed_file(&mut db, "doc.odt");
     (path, ObjectId(node.inode))
 }
 

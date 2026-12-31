@@ -173,6 +173,10 @@ for the churn a live filesystem otherwise generates:
   client's exclude list, keep the server free of throwaway churn. An ignored temp
   renamed onto a real name is *promoted*: its buffer uploads under the new name —
   exactly the atomic-save pattern of office suites.
+* *Only the engine clears buffers.* A buffer nobody saved is on no record, so it
+  cannot be told from one that is open right now. Leftovers of an earlier session
+  are therefore cleared when the mount (or `wusel serve`) starts its engine, never
+  by `wusel pin`, `unpin` or `update`, which run beside it.
 
 A failed upload keeps the buffer for a later retry (never silent data loss); a
 permanent failure (permissions, conflict, quota) parks the upload in the `error`

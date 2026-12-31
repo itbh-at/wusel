@@ -490,16 +490,17 @@ impl CachingSource {
         max_age_secs: Option<u64>,
         hydrate: Option<HydrationConfig>,
     ) -> Self {
-        // Temp files from a previous process are dead: sequential spills (`.ra`),
-        // hydration downloads (`.dl`) and unpublished writes (`.part`) whose
-        // owners are gone. Sweep them. (Safe for `.part` because this runs at
-        // construction, before any worker that could own a live one exists.)
+        // Sweep the temp files a previous process left behind: sequential spills
+        // (`.ra`), hydration downloads (`.dl`) and unpublished writes (`.part`).
+        // Only abandoned ones: this also runs in `wusel pin` beside the daemon,
+        // where a young temp file is somebody's download in progress.
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for entry in rd.flatten() {
                 let path = entry.path();
                 if path
                     .extension()
                     .is_some_and(|e| e == "ra" || e == "dl" || e == "part")
+                    && is_abandoned(&path)
                 {
                     let _ = std::fs::remove_file(&path);
                 }
@@ -1353,6 +1354,16 @@ impl ContentSource for CachingSource {
     }
 }
 
+/// A temp file nobody has written to for this long has lost its owner. Far above
+/// the read timeout after which a silent download is given up (see `tls.rs`).
+const ABANDONED_AFTER: std::time::Duration = std::time::Duration::from_secs(600);
+
+fn is_abandoned(tmp: &Path) -> bool {
+    std::fs::metadata(tmp)
+        .and_then(|m| m.modified())
+        .is_ok_and(|t| t.elapsed().is_ok_and(|age| age > ABANDONED_AFTER))
+}
+
 /// Publish a fully written temp file as `blob` and record its `etag` sidecar —
 /// the same temp + rename protocol as `fetch_whole`, shared by the write paths.
 /// The stale sidecar is removed *first*: renaming new bytes in next to the old
@@ -1625,6 +1636,31 @@ mod tests {
             2,
             "each unpinned read is live"
         );
+
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn a_new_cache_sweeps_only_abandoned_temp_files() {
+        let dir = std::env::temp_dir().join(format!("wusel-cache-sweep-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        for ext in ["part", "dl", "0.ra"] {
+            std::fs::write(dir.join(format!("1.{ext}")), b"in progress").unwrap();
+            let dead = File::create(dir.join(format!("2.{ext}"))).unwrap();
+            dead.set_modified(std::time::SystemTime::now() - 2 * ABANDONED_AFTER)
+                .unwrap();
+        }
+
+        let inner = Counting {
+            calls: Arc::new(AtomicUsize::new(0)),
+            data: Vec::new(),
+        };
+        let _cache = CachingSource::new(Box::new(inner), dir.clone(), None, None, None);
+        for ext in ["part", "dl", "0.ra"] {
+            assert!(dir.join(format!("1.{ext}")).exists(), "young .{ext} stays");
+            assert!(!dir.join(format!("2.{ext}")).exists(), "dead .{ext} goes");
+        }
 
         std::fs::remove_dir_all(&dir).ok();
     }

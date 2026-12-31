@@ -11,6 +11,8 @@
 //! releases it, so the second reader provably arrives while the first fetch is
 //! still in flight. A `sleep` would make the same claim on a good day.
 
+mod common;
+
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
@@ -49,12 +51,7 @@ impl ContentSource for GatedContent {
 fn seeded_db(dir: &std::path::Path) -> (std::path::PathBuf, ObjectId) {
     let path = dir.join("state.sqlite");
     let mut db = StateDb::open(&path).expect("open the state database");
-    db.insert_local_file(wusel_core::state::ROOT_INODE, "big.bin")
-        .expect("insert a file to read");
-    let node = db
-        .child_by_name(wusel_core::state::ROOT_INODE, "big.bin")
-        .expect("look the file up")
-        .expect("the file we just inserted");
+    let node = common::seed_file(&mut db, "big.bin");
     (path, ObjectId(node.inode))
 }
 
