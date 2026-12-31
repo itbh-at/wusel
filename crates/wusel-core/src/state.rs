@@ -583,10 +583,14 @@ impl StateDb {
         // "(conflicted copy)" instead of in their document. Inheriting the ETag
         // turns it into the ordinary overwrite it is — while still asserting
         // something, so a genuine server-side change in between is still caught.
+        //
+        // An ETag alone is an identity, too: a file that was just uploaded knows
+        // its version from the answer, but its file id only from the next listing.
+        // The replaced file's version would then stand for our own.
         if let Some((_, file_id, etag, permissions)) = occupant {
             tx.execute(
                 "UPDATE nodes SET file_id = ?2, etag = ?3, permissions = ?4
-                 WHERE inode = ?1 AND file_id IS NULL",
+                 WHERE inode = ?1 AND file_id IS NULL AND etag = ''",
                 rusqlite::params![inode, file_id, etag, permissions],
             )?;
         }

@@ -28,6 +28,9 @@ project uses https://semver.org/[Semantic Versioning].
 * Deleting something that is already gone from the server succeeds instead of
   failing with an I/O error.
 
+* Saving a file in place shortly after a save through a temporary file no longer
+  makes a conflicted copy of your own version.
+
 == 0.6.0 — 2026-12-31
 
 === Added
