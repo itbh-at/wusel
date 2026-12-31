@@ -566,6 +566,9 @@ pub enum Failure {
     WrongKind,
     /// The server does not permit writing here.
     NotWritable,
+    /// The server has a version nobody here has seen, and what was asked for
+    /// would destroy it. Asking again is fine: that version is listed by then.
+    Changed,
     /// The request itself made no sense (a negative offset, a non-UTF-8 name).
     Invalid,
     /// Storage or transport failed.

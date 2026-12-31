@@ -83,6 +83,14 @@ fn stream_full<S: ContentSource + ?Sized>(
     Ok(())
 }
 
+/// What a read handed out.
+pub enum Served {
+    /// Bytes from the server, or from a local copy of the version in the row.
+    Current(Vec<u8>),
+    /// An outdated local copy, because the server could not be asked.
+    Outdated(Vec<u8>),
+}
+
 /// Reads a byte range of a file identified by its state row.
 ///
 /// `Send + Sync` so a single source can be shared across threads (e.g. a
@@ -90,6 +98,12 @@ fn stream_full<S: ContentSource + ?Sized>(
 /// single-flight coordination.
 pub trait ContentSource: Send + Sync {
     fn read(&self, node: &NodeRow, offset: u64, len: u32) -> Result<Vec<u8>>;
+
+    /// Like [`read`](Self::read), and says whether the bytes are outdated.
+    /// Default: never — only a caching source has an old copy to fall back on.
+    fn read_or_outdated(&self, node: &NodeRow, offset: u64, len: u32) -> Result<Served> {
+        self.read(node, offset, len).map(Served::Current)
+    }
 
     /// Ensure the whole file is cached and protected from eviction ("pinning").
     /// A pin overrides the size budget — even an oversized file is cached, since
@@ -1096,8 +1110,15 @@ impl ContentSource for CachingSource {
     }
 
     fn read(&self, node: &NodeRow, offset: u64, len: u32) -> Result<Vec<u8>> {
+        self.read_or_outdated(node, offset, len)
+            .map(|served| match served {
+                Served::Current(bytes) | Served::Outdated(bytes) => bytes,
+            })
+    }
+
+    fn read_or_outdated(&self, node: &NodeRow, offset: u64, len: u32) -> Result<Served> {
         if len == 0 || offset >= node.size {
-            return Ok(Vec::new());
+            return Ok(Served::Current(Vec::new()));
         }
         // A fresh whole-file copy on disk (pinned, locally written, or published
         // by a completed sequential run) serves everything locally.
@@ -1115,7 +1136,7 @@ impl ContentSource for CachingSource {
                 // for the debug narrative.
                 tracing::trace!(path = %node.path, offset, len, "read from cache blob");
                 match read_range_from_file(&blob, offset, len) {
-                    Ok(out) => return Ok(out),
+                    Ok(out) => return Ok(Served::Current(out)),
                     // Freshness check and file read are two steps; the background
                     // hydrator's eviction can delete the blob in between (TOCTOU).
                     // The content still exists on the server, so fall through to
@@ -1140,7 +1161,7 @@ impl ContentSource for CachingSource {
             _ => self.inner.read(node, offset, len),
         };
         match live {
-            Ok(bytes) => Ok(bytes),
+            Ok(bytes) => Ok(Served::Current(bytes)),
             // The server is unreachable, and a complete copy of this file is
             // sitting on disk — outdated, but real. Handing it out beats
             // failing: an outdated copy is enormously better than an error, and
@@ -1154,7 +1175,7 @@ impl ContentSource for CachingSource {
             // the file is genuinely gone and serving our copy would invent one.
             Err(e @ (crate::Error::Http(_) | crate::Error::HttpStatus { .. })) => {
                 match self.stale_fallback(node, offset, len) {
-                    Some(bytes) => Ok(bytes),
+                    Some(bytes) => Ok(Served::Outdated(bytes)),
                     None => Err(e),
                 }
             }

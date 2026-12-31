@@ -596,6 +596,15 @@ impl Machine {
                     if let Some(parent) = handed_over_from(&flow.intent) {
                         self.releases.push(parent);
                     }
+                    // The directory was listed before the version that refused
+                    // this delete. The next attempt has to know that version.
+                    if let (Intent::Delete { from_parent }, Next::Fail(Failure::Changed)) =
+                        (&flow.intent, &next)
+                    {
+                        actions.push(Action::Refresh {
+                            object: *from_parent,
+                        });
+                    }
                     // A listing that was served past its revalidation interval
                     // owes the next caller a fresher one — beside the machine,
                     // never in front of the next caller. See [`Action::Refresh`].

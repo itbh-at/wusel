@@ -206,6 +206,11 @@ exist on the server before anything can be put into it; a file does not, so
 `create` only makes a local node and an empty buffer. An editor's probe file,
 created and deleted before any flush, then never reaches the server at all.
 
+A `DELETE` that the server refuses because it has a newer version of the file ends
+the script with `EBUSY`. Nothing is removed locally, and the folder is listed again
+in the background
+(xref:explanation/keeping-in-sync.adoc[Keeping in sync]).
+
 [#renaming]
 == Renaming
 

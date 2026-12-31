@@ -173,6 +173,16 @@ for the churn a live filesystem otherwise generates:
   client's exclude list, keep the server free of throwaway churn. An ignored temp
   renamed onto a real name is *promoted*: its buffer uploads under the new name —
   exactly the atomic-save pattern of office suites.
+* *A delete is meant for the version known here.* For a file, the `DELETE` names
+  that version (`If-Match`), so one that somebody has saved since is not deleted
+  unseen: the delete fails with `EBUSY`, the folder is listed again, and a further
+  attempt deletes what is listed then. The same holds for a file that was renamed
+  while the server had a newer version, until that has been read (an outdated local
+  copy, served while the server is away, does not count): vim, for one, keeps the
+  old document under a backup name while it saves and then deletes it, whatever it
+  holds by then. A listed version counts as known, whether or not
+  anybody opened it. A file whose ETag is unknown, and a folder, are deleted
+  without a condition.
 
 A failed upload keeps the buffer for a later retry (never silent data loss); a
 permanent failure (permissions, conflict, quota) parks the upload in the `error`

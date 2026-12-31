@@ -42,6 +42,10 @@ pub enum Error {
     #[error("I/O error: {0}")]
     Io(#[from] std::io::Error),
 
+    /// The server has another version than the one an operation was meant for.
+    #[error("changed on the server in the meantime")]
+    Changed,
+
     #[error("permission denied")]
     Denied,
 

@@ -41,6 +41,9 @@ pub fn errno_for(failure: Failure) -> Errno {
         Failure::Stale => Errno::ESTALE,
         Failure::WrongKind => Errno::EISDIR,
         Failure::NotWritable => Errno::EACCES,
+        // Not ESTALE, which says it better: the kernel answers that by repeating
+        // the operation once by itself, and the repeated delete could go through.
+        Failure::Changed => Errno::EBUSY,
         Failure::Invalid => Errno::EINVAL,
         Failure::Io => Errno::EIO,
         // A read the caller gave up on. It is dead and will not see this, but the

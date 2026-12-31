@@ -36,7 +36,7 @@ use wusel_fsm::{
     Request, RequestId,
 };
 
-use crate::content::ContentSource;
+use crate::content::{ContentSource, Served};
 use crate::provider::{
     child_path, read_range_from_scratch, run_conflict_resolution, run_refresh_beside,
     run_reload_dir, FileState, FolderState, Invalidation, WriteContext,
@@ -2116,6 +2116,7 @@ impl Worker {
             },
             Job::DeleteRemote { object } => match self.delete_remote(*object) {
                 Ok(()) => (Completion::Done, Payload::None),
+                Err(crate::Error::Changed) => (Completion::Failed(Failure::Changed), Payload::None),
                 Err(e) => failed(job, &e),
             },
             Job::MoveRemote {
@@ -2698,17 +2699,44 @@ impl Worker {
         Ok(())
     }
 
-    /// Delete an object on the server.
+    /// Delete an object on the server — a file only at the version known here.
+    ///
+    /// [`crate::Error::Changed`] if the server has another one, or if a rename
+    /// moved one that nobody here has seen (see [`StateDb::note_unseen`]). That
+    /// refusal is the notice, so the next attempt means what is there.
+    ///
+    /// A version we do not know cannot be named: such a file is deleted as it is,
+    /// for the reason given at [`crate::webdav::Precondition::Unconditional`]. So
+    /// is a folder, whose ETag changes with everything below it.
     fn delete_remote(&mut self, object: ObjectId) -> crate::Result<()> {
         let ctx = self.write_ctx()?;
         let Some(node) = self.db.node_by_inode(object.0)? else {
             return Err(crate::Error::NotFound);
         };
-        ctx.rt.block_on(ctx.dav.delete(&node.path, node.is_dir))?;
-        Ok(())
+        if node.is_dir {
+            return ctx.rt.block_on(ctx.dav.delete(&node.path, true));
+        }
+        if self.db.unseen_base(node.inode)?.is_none() {
+            if node.etag.is_empty() {
+                return ctx.rt.block_on(ctx.dav.delete(&node.path, false));
+            }
+            let deleting = ctx.dav.delete_version(&node.path, &node.etag);
+            if ctx.rt.block_on(deleting)? {
+                return Ok(());
+            }
+        }
+        tracing::warn!(path = %node.path,
+            "not deleted: the server has a version nobody here has seen");
+        self.db.forget_unseen(node.inode)?;
+        Err(crate::Error::Changed)
     }
 
     /// Move an object on the server, overwrite allowed.
+    ///
+    /// A file is moved whatever version it is at, since a rename changes only the
+    /// name. But if that is not the version known here, it is put on record: an
+    /// editor that keeps the old document under a backup name while it saves
+    /// deletes that in a moment, with no idea that it is not the old one.
     fn move_remote(
         &mut self,
         object: ObjectId,
@@ -2723,8 +2751,17 @@ impl Worker {
             return Err(crate::Error::NotFound);
         };
         let dst = child_path(&parent.path, to_name);
-        ctx.rt
-            .block_on(ctx.dav.move_(&node.path, &dst, node.is_dir))?;
+        if node.is_dir || node.etag.is_empty() {
+            ctx.rt
+                .block_on(ctx.dav.move_(&node.path, &dst, node.is_dir))?;
+        } else {
+            let moving = ctx.dav.move_version(&node.path, &dst, &node.etag);
+            if !ctx.rt.block_on(moving)? {
+                // Before the move: a record that cannot be written must fail it.
+                self.db.note_unseen(node.inode, &node.etag)?;
+                ctx.rt.block_on(ctx.dav.move_(&node.path, &dst, false))?;
+            }
+        }
         ctx.write_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
@@ -2751,8 +2788,22 @@ impl Worker {
                 return (Completion::Bytes, Payload::Bytes(bytes));
             }
         }
-        match self.content.read(&node, offset, len) {
-            Ok(bytes) => (Completion::Bytes, Payload::Bytes(bytes)),
+        match self.content.read_or_outdated(&node, offset, len) {
+            Ok(Served::Outdated(bytes)) => (Completion::Bytes, Payload::Bytes(bytes)),
+            Ok(Served::Current(bytes)) => {
+                // A newer version that a rename moved has been read now — unless
+                // the row, and so the cached copy, is still at the one before it,
+                // or the answer is empty and the file is not.
+                let shown = !bytes.is_empty() || node.size == 0;
+                if shown
+                    && matches!(self.db.unseen_base(object.0), Ok(Some(base)) if base != node.etag)
+                {
+                    if let Err(e) = self.db.forget_unseen(object.0) {
+                        tracing::debug!(%e, path = %node.path, "could not record that a version was read");
+                    }
+                }
+                (Completion::Bytes, Payload::Bytes(bytes))
+            }
             // Gone on the server since we listed it: a stale handle, so the
             // reader stops rather than retrying into the same 404.
             Err(crate::Error::NotFound) => (Completion::Failed(Failure::Stale), Payload::None),
