@@ -14,6 +14,15 @@ the RPM is terse because a package changelog is, this page has room to say why.
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
 
+== Unreleased
+
+=== Fixed
+
+* **`wusel pin`, `unpin` and `update` no longer delete open edits.** They run
+  beside the mount and removed the write buffers of files that were open there and
+  not saved yet, new files included, as well as downloads in progress. Now only
+  the process that runs the mount clears leftovers, when it starts.
+
 == 0.6.0 — 2026-12-31
 
 === Added

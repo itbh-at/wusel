@@ -1262,34 +1262,12 @@ impl Provider {
             .and_then(|s| s.parse().ok())
             .unwrap_or(settings.revalidate_secs);
 
-        // Scratch present at startup used to be pure garbage — no open write
-        // survived a restart. With asynchronous write-back that is no longer
-        // true: a scratch file with a pending-upload record is a change
-        // committed on close that has not yet reached the server, and must be
-        // resumed, not deleted. So keep those and clear only genuinely orphaned
-        // scratch; the matching local-only nodes are spared by
-        // `remove_unmaterialized_files` for the same reason. The uploader picks
-        // the survivors up when the substrate starts.
+        // Scratch files are left alone here: `wusel pin` builds a Provider beside a
+        // running daemon, whose open edits are among them. The substrate sorts out
+        // the leftovers of an earlier session when it starts.
         let db_path = account.state_db_path();
         let scratch_dir = account.cache_dir().join("scratch");
-        let owed: std::collections::HashSet<u64> = state
-            .pending_uploads()
-            .map(|v| v.iter().map(|p| p.object.0).collect())
-            .unwrap_or_default();
-        if let Ok(entries) = std::fs::read_dir(&scratch_dir) {
-            for e in entries.flatten() {
-                let keep = e
-                    .file_name()
-                    .to_str()
-                    .and_then(|s| s.parse::<u64>().ok())
-                    .is_some_and(|id| owed.contains(&id));
-                if !keep {
-                    let _ = std::fs::remove_file(e.path());
-                }
-            }
-        }
         std::fs::create_dir_all(&scratch_dir)?;
-        state.remove_unmaterialized_files()?;
 
         // Background revalidator: PROPFINDs of stale directories run off the FUSE
         // thread so an indexer's revalidations never block interactive operations.

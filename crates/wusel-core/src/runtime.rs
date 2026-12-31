@@ -610,12 +610,51 @@ pub struct Substrate {
     next_id: Arc<std::sync::atomic::AtomicU64>,
 }
 
+/// Clear what an earlier session left behind: write buffers nobody saved, and the
+/// files that existed only in such a buffer.
+///
+/// A buffer with a pending-upload record stays, and so does its file: that is a
+/// change committed on close that has not reached the server, and the uploader
+/// resumes it.
+///
+/// Only for the process that runs the engine, before it takes any request. An edit
+/// that is open there and not saved yet is on no record, so to anybody else it
+/// looks exactly like a leftover.
+///
+/// # Errors
+/// If the state cannot be read. That stops the start: it must not count as "nothing
+/// is owed", which would delete saved changes.
+fn clear_leftovers(ctx: &Context) -> crate::Result<()> {
+    let db = StateDb::open_existing(&ctx.db_path)?;
+    let owed: std::collections::HashSet<u64> =
+        db.pending_uploads()?.iter().map(|p| p.object.0).collect();
+    if let Ok(entries) = std::fs::read_dir(&ctx.scratch_dir) {
+        for e in entries.flatten() {
+            let keep = e
+                .file_name()
+                .to_str()
+                .and_then(|s| s.parse::<u64>().ok())
+                .is_some_and(|id| owed.contains(&id));
+            if !keep {
+                let _ = std::fs::remove_file(e.path());
+            }
+        }
+    }
+    db.remove_unmaterialized_files()
+}
+
 impl Substrate {
     /// Start the deciding thread and the pools.
     ///
+    /// Whoever does this owns the account's write buffers from here on, so this is
+    /// also where those of an earlier session are cleared, and the only place: see
+    /// [`clear_leftovers`]. An account must not have two substrates at a time.
+    ///
     /// # Errors
-    /// If a worker cannot open its own connection to the state database.
+    /// If the state cannot be read, or a worker cannot open its own connection to it.
     pub fn start(ctx: &Context, pools: Pools) -> crate::Result<(Self, Receiver<Answered>)> {
+        clear_leftovers(ctx)?;
+
         let (to_fsm, from_all) = channel::<Event>();
         let (answers_tx, answers_rx) = channel::<Answered>();
 

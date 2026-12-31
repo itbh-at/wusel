@@ -10,6 +10,8 @@
 //! landed where decisions can see it — and one that goes to the network proves
 //! it did not.
 
+mod common;
+
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -33,12 +35,7 @@ impl ContentSource for WrongBytes {
 fn seeded(dir: &std::path::Path) -> (std::path::PathBuf, ObjectId) {
     let path = dir.join("state.sqlite");
     let mut db = StateDb::open(&path).expect("open the state database");
-    db.insert_local_file(wusel_core::state::ROOT_INODE, "note.txt")
-        .expect("insert a file");
-    let node = db
-        .child_by_name(wusel_core::state::ROOT_INODE, "note.txt")
-        .expect("look it up")
-        .expect("the file we just inserted");
+    let node = common::seed_file(&mut db, "note.txt");
     (path, ObjectId(node.inode))
 }
 

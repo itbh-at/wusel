@@ -13,6 +13,8 @@
 //! So the wait has a deadline. This drives the case that produced it: a read
 //! frozen mid-flight, and a substrate dropped while it is still frozen.
 
+mod common;
+
 use std::sync::mpsc::{channel, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -50,14 +52,7 @@ fn stopping_does_not_wait_for_a_worker_stuck_in_a_job() {
 
     let db_path = dir.join("state.sqlite");
     let mut db = StateDb::open(&db_path).expect("open the state database");
-    db.insert_local_file(wusel_core::state::ROOT_INODE, "big.bin")
-        .expect("insert a file to read");
-    let object = ObjectId(
-        db.child_by_name(wusel_core::state::ROOT_INODE, "big.bin")
-            .expect("look the file up")
-            .expect("the file we just inserted")
-            .inode,
-    );
+    let object = ObjectId(common::seed_file(&mut db, "big.bin").inode);
     drop(db);
 
     let (started_tx, started_rx) = channel::<()>();
