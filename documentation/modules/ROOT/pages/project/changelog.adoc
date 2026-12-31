@@ -14,6 +14,23 @@ the RPM is terse because a package changelog is, this page has room to say why.
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
 
+== Unreleased
+
+=== Fixed
+
+* **Deleting a file no longer deletes a version you have not seen.** If somebody
+  else has saved the file in the meantime, the delete fails with "Device or
+  resource busy" and the folder is listed again; deleting it once more then
+  removes the new version. This also covers editors that save by renaming the
+  document to a backup and deleting that (vim): the backup stays if it holds
+  somebody else's version.
+
+* Deleting something that is already gone from the server succeeds instead of
+  failing with an I/O error.
+
+* Saving a file in place shortly after a save through a temporary file no longer
+  makes a conflicted copy of your own version.
+
 == 0.6.0 — 2026-12-31
 
 === Added

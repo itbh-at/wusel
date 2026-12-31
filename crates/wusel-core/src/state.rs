@@ -115,6 +115,7 @@ impl StateDb {
                 permissions TEXT NOT NULL DEFAULT '',         -- oc:permissions letters
                 group_root  INTEGER NOT NULL DEFAULT 0,       -- root of a Team/Group folder?
                 exec        INTEGER NOT NULL DEFAULT 0,       -- executable bit; local only, never synced
+                unseen_base TEXT,                             -- see note_unseen; NULL = nothing unseen
                 UNIQUE(parent, name)
             );
             CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent);
@@ -148,6 +149,7 @@ impl StateDb {
             "ALTER TABLE nodes ADD COLUMN permissions TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE nodes ADD COLUMN group_root INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE nodes ADD COLUMN exec INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE nodes ADD COLUMN unseen_base TEXT",
         ] {
             if let Err(e) = self.conn.execute(stmt, []) {
                 if !e.to_string().contains("duplicate column name") {
@@ -581,10 +583,14 @@ impl StateDb {
         // "(conflicted copy)" instead of in their document. Inheriting the ETag
         // turns it into the ordinary overwrite it is — while still asserting
         // something, so a genuine server-side change in between is still caught.
+        //
+        // An ETag alone is an identity, too: a file that was just uploaded knows
+        // its version from the answer, but its file id only from the next listing.
+        // The replaced file's version would then stand for our own.
         if let Some((_, file_id, etag, permissions)) = occupant {
             tx.execute(
                 "UPDATE nodes SET file_id = ?2, etag = ?3, permissions = ?4
-                 WHERE inode = ?1 AND file_id IS NULL",
+                 WHERE inode = ?1 AND file_id IS NULL AND etag = ''",
                 rusqlite::params![inode, file_id, etag, permissions],
             )?;
         }
@@ -666,10 +672,44 @@ impl StateDb {
 
     /// Record the server's new ETag and size after a successful upload, so the
     /// content cache stays valid and change detection does not re-download it.
+    /// What the server has now is ours, so nothing about it is unseen.
     pub fn set_etag_size(&self, inode: u64, etag: &str, size: u64) -> Result<()> {
         self.conn.execute(
-            "UPDATE nodes SET etag = ?2, size = ?3 WHERE inode = ?1",
+            "UPDATE nodes SET etag = ?2, size = ?3, unseen_base = NULL WHERE inode = ?1",
             rusqlite::params![inode, etag, size as i64],
+        )?;
+        Ok(())
+    }
+
+    /// Record that a rename moved a version of `inode` that nobody here has seen,
+    /// where `etag` was the one known. A listing does not clear this: it tells the
+    /// row of the new version, not the program that renamed the file.
+    pub fn note_unseen(&self, inode: u64, etag: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE nodes SET unseen_base = ?2 WHERE inode = ?1",
+            rusqlite::params![inode, etag],
+        )?;
+        Ok(())
+    }
+
+    /// The version [`note_unseen`](Self::note_unseen) recorded, if any.
+    pub fn unseen_base(&self, inode: u64) -> Result<Option<String>> {
+        Ok(self
+            .conn
+            .query_row(
+                "SELECT unseen_base FROM nodes WHERE inode = ?1",
+                [inode],
+                |r| r.get(0),
+            )
+            .optional()?
+            .flatten())
+    }
+
+    /// The version has been read, or a delete of it refused.
+    pub fn forget_unseen(&self, inode: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE nodes SET unseen_base = NULL WHERE inode = ?1",
+            [inode],
         )?;
         Ok(())
     }
@@ -1264,6 +1304,38 @@ mod tests {
             .unwrap();
         let after = db.node_by_path("Archive/Papers").unwrap().unwrap();
         assert_eq!(after.inode, docs.inode, "reconcile keeps the moved inode");
+    }
+
+    /// An older database gets the column, and only a version of our own, not a
+    /// listing, clears what a rename recorded.
+    #[test]
+    fn an_unseen_version_stays_on_record_through_a_listing() {
+        let path = std::env::temp_dir().join(format!("wusel-unseen-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let db = StateDb::open(&path).unwrap();
+        db.conn
+            .execute_batch("ALTER TABLE nodes DROP COLUMN unseen_base")
+            .unwrap();
+        drop(db);
+
+        let mut db = StateDb::open(&path).unwrap();
+        db.reconcile_children(ROOT_INODE, "", &[entry("doc.txt", false)])
+            .unwrap();
+        let doc = db.child_by_name(ROOT_INODE, "doc.txt").unwrap().unwrap();
+        assert_eq!(db.unseen_base(doc.inode).unwrap(), None);
+        db.note_unseen(doc.inode, "before").unwrap();
+        db.move_subtree(doc.inode, ROOT_INODE, "doc.txt~").unwrap();
+        db.reconcile_children(ROOT_INODE, "", &[entry("doc.txt~", false)])
+            .unwrap();
+        assert_eq!(
+            db.unseen_base(doc.inode).unwrap().as_deref(),
+            Some("before")
+        );
+        db.set_etag_size(doc.inode, "ours", 1).unwrap();
+        assert_eq!(db.unseen_base(doc.inode).unwrap(), None);
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// The pins themselves live in [`crate::pins`] now; what this database still

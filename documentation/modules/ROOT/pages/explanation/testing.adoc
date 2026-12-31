@@ -39,6 +39,8 @@ A pyramid — we do not boot a Nextcloud for every run.
 ** `*.no-etag*` — `PUT`/`MOVE` answer without an `ETag`;
 ** `*.lost-once.*` — the first `PUT` lands, then is answered 504, as if the
    answer were lost on the way back;
+** `*.lost-delete*` — the first `DELETE` takes effect, then the connection closes
+   without an answer;
 ** `*.relist-fails` (a directory) — after the first `PUT` into it, its next
    listing answers 503, once;
 ** `*.proxy-403*` — a chunked upload assembles, but the final `MOVE` is answered

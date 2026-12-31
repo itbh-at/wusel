@@ -21,6 +21,8 @@
 //! * `*.lost-once.*` — the first `PUT` to it **lands**, and is then answered
 //!   `504`: the server committed, the answer never made it back. Mid-name, so a
 //!   conflicted copy of it (`x.lost-once (conflicted copy …).ext`) is not hit.
+//! * `*.lost-delete*` — the first `DELETE` of it takes effect, and the connection
+//!   closes without an answer.
 //! * `*.relist-fails` (a directory) — after the first `PUT` or `MKCOL` into
 //!   it, its next listing answers `503`, once.
 //! * `*.fail-perm` — every `PUT` to it is refused permanently (`403`).
@@ -71,7 +73,8 @@ struct Config {
     /// losing the buffered content. Shared across connections via `Arc`.
     failed_once: Arc<Mutex<HashSet<String>>>,
     /// Test-only fault injection: `*.lost-once.*` paths whose first `PUT` has
-    /// already landed-and-failed (see `put`).
+    /// already landed-and-failed (see `put`), and `*.lost-delete*` paths whose
+    /// first `DELETE` has gone unanswered (see `delete`).
     lost_once: Arc<Mutex<HashSet<String>>>,
     /// Test-only fault injection: `*.locked-once.*` paths whose first `PUT` has
     /// already been refused with `423 Locked` — the lock then "clears", so the
@@ -271,7 +274,7 @@ async fn handle_conn(mut stream: TcpStream, cfg: &Config) -> std::io::Result<()>
         "GET" | "HEAD" => get(&mut stream, &req, &fs_path).await,
         "PUT" => put(&mut stream, cfg, &req, &fs_path).await,
         "MKCOL" => mkcol(&mut stream, cfg, &req, &fs_path).await,
-        "DELETE" => delete(&mut stream, &fs_path).await,
+        "DELETE" => delete(&mut stream, cfg, &req, &fs_path).await,
         "MOVE" => move_(&mut stream, cfg, &req, &fs_path).await,
         _ => {
             respond(
@@ -577,14 +580,7 @@ async fn put(
         return respond(stream, "423 Locked", "text/plain", &[], b"locked").await;
     }
     if !precondition_ok(req, fs_path) {
-        return respond(
-            stream,
-            "412 Precondition Failed",
-            "text/plain",
-            &[],
-            b"conflict",
-        )
-        .await;
+        return respond_precondition_failed(stream).await;
     }
     let written = fs_path
         .parent()
@@ -682,20 +678,53 @@ async fn mkcol(
     }
 }
 
-/// DELETE: remove a file or directory subtree.
-async fn delete(stream: &mut TcpStream, fs_path: &Path) -> std::io::Result<()> {
+/// DELETE: remove a file or directory subtree. Honours the conditional headers
+/// like Nextcloud, where a missing target fails an `If-Match` with 412, not 404.
+async fn delete(
+    stream: &mut TcpStream,
+    cfg: &Config,
+    req: &Request,
+    fs_path: &Path,
+) -> std::io::Result<()> {
+    if !precondition_ok(req, fs_path) {
+        return respond_precondition_failed(stream).await;
+    }
     let result = if fs_path.is_dir() {
         std::fs::remove_dir_all(fs_path)
     } else {
         std::fs::remove_file(fs_path)
     };
-    match result {
-        Ok(()) => respond(stream, "204 No Content", "text/plain", &[], b"").await,
-        Err(e) => respond_missing_or_io_error(stream, &e).await,
+    if let Err(e) = result {
+        return respond_missing_or_io_error(stream, &e).await;
     }
+    // Test-only fault injection: the first DELETE of a `*.lost-delete*` path has
+    // taken effect above, and the connection now closes without an answer.
+    if req.rel.contains(".lost-delete")
+        && cfg
+            .lost_once
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req.rel.clone())
+    {
+        return Ok(());
+    }
+    respond(stream, "204 No Content", "text/plain", &[], b"").await
 }
 
-/// MOVE: rename to the `Destination` (a full URL under the user root).
+/// 412: the target is not in the state the request's precondition names.
+async fn respond_precondition_failed(stream: &mut TcpStream) -> std::io::Result<()> {
+    respond(
+        stream,
+        "412 Precondition Failed",
+        "text/plain",
+        &[],
+        b"conflict",
+    )
+    .await
+}
+
+/// MOVE: rename to the `Destination` (a full URL under the user root). An
+/// `If-Match` is about the source, the request URL, as in Nextcloud.
 async fn move_(
     stream: &mut TcpStream,
     cfg: &Config,
@@ -714,6 +743,9 @@ async fn move_(
     };
     if rel_is_unsafe(&dest_rel) {
         return respond(stream, "403 Forbidden", "text/plain", &[], b"forbidden").await;
+    }
+    if !precondition_ok(req, fs_path) {
+        return respond_precondition_failed(stream).await;
     }
     let dest_path = cfg.root.join(&dest_rel);
     // A failure to create the destination's parent is a server-side problem
@@ -1031,7 +1063,7 @@ fn entry_xml(cfg: &Config, rel: &str, meta: &Metadata) -> String {
     } else {
         etag_for(meta)
     };
-    let file_id = stable_id(rel);
+    let file_id = stable_id(rel, meta);
 
     // A fixed, well-formed date: enough for the client's RFC-1123 parser.
     let last_modified = "Mon, 01 Jan 2024 00:00:00 GMT";
@@ -1188,13 +1220,20 @@ fn etag_for(meta: &Metadata) -> String {
     format!("{:016x}", h.finish())
 }
 
-/// A stable numeric file id: like Nextcloud's `oc:fileid`, constant per path.
-fn stable_id(rel: &str) -> u64 {
+/// A stable numeric file id: like Nextcloud's `oc:fileid`, it belongs to the file
+/// and not to its path, so it survives a write and a `MOVE`. Taken from the inode,
+/// so that it survives a restart of the mock too; the creation time tells apart
+/// two files that were given the same inode one after the other.
+fn stable_id(rel: &str, meta: &Metadata) -> u64 {
     if rel.is_empty() {
         return 1; // the user root
     }
     let mut h = DefaultHasher::new();
+    #[cfg(unix)]
+    std::os::unix::fs::MetadataExt::ino(meta).hash(&mut h);
+    #[cfg(not(unix))]
     rel.hash(&mut h);
+    meta.created().ok().hash(&mut h);
     // Keep it comfortably inside i64 range and non-zero, like real ids.
     (h.finish() >> 1).max(2)
 }
@@ -1340,11 +1379,22 @@ mod tests {
     }
 
     #[test]
-    fn stable_id_is_deterministic_and_nonzero() {
-        assert_eq!(stable_id("a/b.txt"), stable_id("a/b.txt"));
-        assert_ne!(stable_id("a/b.txt"), stable_id("a/c.txt"));
-        assert_eq!(stable_id(""), 1);
-        assert!(stable_id("x") >= 2);
+    #[cfg(unix)]
+    fn stable_id_belongs_to_the_file_not_to_its_path() {
+        let dir = std::env::temp_dir().join(format!("wusel-mock-id-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = |name: &str| stable_id(name, &std::fs::metadata(dir.join(name)).unwrap());
+        std::fs::write(dir.join("a"), b"one").unwrap();
+        std::fs::write(dir.join("b"), b"two").unwrap();
+        let a = id("a");
+        assert!(a >= 2);
+        assert_ne!(a, id("b"));
+        std::fs::write(dir.join("a"), b"changed").unwrap();
+        assert_eq!(id("a"), a);
+        std::fs::rename(dir.join("a"), dir.join("b")).unwrap();
+        assert_eq!(id("b"), a);
+        assert_eq!(stable_id("", &std::fs::metadata(&dir).unwrap()), 1);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     /// A bare request carrying only the two conditional headers — everything

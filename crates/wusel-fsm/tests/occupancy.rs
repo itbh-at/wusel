@@ -894,6 +894,46 @@ fn a_remove_waits_for_the_upload_of_the_file_it_removes() {
     );
 }
 
+/// A delete that met a version nobody here has seen ends there: the buffer and
+/// the rows stay, and the directory is listed again so that the next attempt
+/// knows that version. Any other failure asks for no listing.
+#[test]
+fn a_delete_refused_for_a_newer_version_lists_the_directory_again() {
+    for (failure, relisted) in [(Failure::Changed, true), (Failure::Io, false)] {
+        let mut m = Machine::new();
+        let (parent, child) = (A, B);
+        let file = || {
+            Completion::Node(NodeFacts {
+                id: child,
+                found: true,
+                parent,
+                materialised: true,
+                ..NodeFacts::default()
+            })
+        };
+        let _ = m.on_request(req(1, parent, Intent::Remove { name: "doc".into() }));
+        let _ = m.on_completion(parent, file()); // -> the child's ReadNode
+        let a = m.on_completion(child, file());
+        assert_eq!(only_job(&a), Job::DeleteRemote { object: child });
+
+        let a = m.on_completion(child, Completion::Failed(failure));
+        assert!(jobs(&a).is_empty(), "nothing more may be removed: {a:?}");
+        assert_eq!(
+            answers(&a),
+            vec![(vec![RequestId(1)], Outcome::Failed(failure))]
+        );
+        assert_eq!(
+            a.contains(&Action::Refresh { object: parent }),
+            relisted,
+            "{failure:?}: {a:?}"
+        );
+        assert!(
+            !m.is_busy(parent),
+            "a busy directory would not be listed again"
+        );
+    }
+}
+
 /// A directory that had to be listed from the server was just refreshed by that
 /// listing. Asking for another one is a second PROPFIND of a directory nobody
 /// has touched since.

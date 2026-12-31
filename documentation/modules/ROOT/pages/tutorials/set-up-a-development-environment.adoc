@@ -175,6 +175,7 @@ behaviour that is otherwise hard to arrange:
 * `*.fail-perm` — every `PUT` answers 403.
 * `*.no-etag*` — `PUT` and `MOVE` answer without an `ETag`.
 * `*.lost-once.*` — the first `PUT` lands, then answers 504.
+* `*.lost-delete*` — the first `DELETE` takes effect, but gets no answer.
 * `*.relist-fails` (a directory) — after the first `PUT` into it, its next
   listing answers 503, once.
 * `*.proxy-403*` — a chunked upload assembles, but its final `MOVE` answers 403.

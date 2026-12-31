@@ -496,17 +496,44 @@ impl WebDavClient {
         Ok(true)
     }
 
-    /// Deletes a file or directory.
+    /// Deletes a file or directory, whatever version it is at. One that is gone
+    /// already counts as deleted: a `DELETE` whose answer was lost is sent again
+    /// (see [`send_retrying`]) and finds nothing left.
     pub async fn delete(&self, path: &str, is_dir: bool) -> Result<()> {
         tracing::debug!(%path, is_dir, "DELETE");
-        self.send(
-            self.http
-                .delete(self.url_for(path, is_dir)?)
-                .basic_auth(&self.login_name, Some(&self.app_password)),
-        )
-        .await?
-        .error_for_status()?;
+        let resp = self
+            .send(
+                self.http
+                    .delete(self.url_for(path, is_dir)?)
+                    .basic_auth(&self.login_name, Some(&self.app_password)),
+            )
+            .await?;
+        if resp.status() != reqwest::StatusCode::NOT_FOUND {
+            resp.error_for_status()?;
+        }
         Ok(())
+    }
+
+    /// Deletes a file only if it is still at version `etag`; `false` means that
+    /// it is not, and was left alone. Gone already counts as deleted, as in
+    /// [`delete`](Self::delete).
+    pub async fn delete_version(&self, path: &str, etag: &str) -> Result<bool> {
+        tracing::debug!(%path, %etag, "DELETE (conditional)");
+        let req = self
+            .http
+            .delete(self.url_for(path, false)?)
+            .basic_auth(&self.login_name, Some(&self.app_password));
+        let pre = Precondition::Match(etag.to_string());
+        let resp = self.send(apply_precondition(req, &pre)).await?;
+        match resp.status() {
+            reqwest::StatusCode::NOT_FOUND => Ok(true),
+            // Nextcloud answers `If-Match` on a missing file with 412, too.
+            reqwest::StatusCode::PRECONDITION_FAILED => Ok(self.remote_meta(path).await?.is_none()),
+            _ => {
+                resp.error_for_status()?;
+                Ok(true)
+            }
+        }
     }
 
     /// URL under the chunked-upload endpoint (`/remote.php/dav/uploads/{user}`).
@@ -696,21 +723,44 @@ impl WebDavClient {
     /// Moves (renames) `from` to `to`. The `Destination` header is the full URL
     /// of the target, per WebDAV.
     pub async fn move_(&self, from: &str, to: &str, is_dir: bool) -> Result<()> {
-        tracing::debug!(%from, %to, is_dir, "MOVE");
-        let dest = self.url_for(to, is_dir)?;
-        self.send(
-            self.http
-                .request(
-                    reqwest::Method::from_bytes(b"MOVE").unwrap(),
-                    self.url_for(from, is_dir)?,
-                )
-                .basic_auth(&self.login_name, Some(&self.app_password))
-                .header("Destination", dest.as_str())
-                .header("Overwrite", "T"),
-        )
-        .await?
-        .error_for_status()?;
+        self.send_move(from, to, is_dir, &Precondition::Unconditional)
+            .await?
+            .error_for_status()?;
         Ok(())
+    }
+
+    /// Moves a file only if it is still at version `etag`; `false` means that it
+    /// is not, and was left alone. The condition is about `from`, the request
+    /// URL — nothing is said about a file at `to`.
+    pub async fn move_version(&self, from: &str, to: &str, etag: &str) -> Result<bool> {
+        let pre = Precondition::Match(etag.to_string());
+        let resp = self.send_move(from, to, false, &pre).await?;
+        if resp.status() == reqwest::StatusCode::PRECONDITION_FAILED {
+            return Ok(false);
+        }
+        resp.error_for_status()?;
+        Ok(true)
+    }
+
+    async fn send_move(
+        &self,
+        from: &str,
+        to: &str,
+        is_dir: bool,
+        pre: &Precondition,
+    ) -> Result<reqwest::Response> {
+        tracing::debug!(%from, %to, is_dir, ?pre, "MOVE");
+        let dest = self.url_for(to, is_dir)?;
+        let req = self
+            .http
+            .request(
+                reqwest::Method::from_bytes(b"MOVE").unwrap(),
+                self.url_for(from, is_dir)?,
+            )
+            .basic_auth(&self.login_name, Some(&self.app_password))
+            .header("Destination", dest.as_str())
+            .header("Overwrite", "T");
+        self.send(apply_precondition(req, pre)).await
     }
 }
 
@@ -808,8 +858,8 @@ fn is_transient(e: &reqwest::Error) -> bool {
     (e.is_request() || e.is_connect()) && !e.is_timeout()
 }
 
-/// Attach the shared upload precondition. One helper so the plain PUT and the
-/// chunked upload's final MOVE cannot drift apart in their conflict semantics.
+/// Attach a precondition. One helper so the requests that carry one cannot drift
+/// apart in what they assert.
 fn apply_precondition(req: reqwest::RequestBuilder, pre: &Precondition) -> reqwest::RequestBuilder {
     match pre {
         Precondition::MustNotExist => req.header(reqwest::header::IF_NONE_MATCH, "*"),
