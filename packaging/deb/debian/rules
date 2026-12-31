@@ -10,6 +10,9 @@
 
 export CARGO_TARGET_DIR = $(CURDIR)/target
 
+# The Dolphin plugins are the one CMake project in this tree.
+DOLPHIN = --buildsystem=cmake --sourcedirectory=integration/dolphin --builddirectory=target/dolphin
+
 %:
 	dh $@
 
@@ -17,10 +20,12 @@ override_dh_auto_configure:
 	mkdir -p .cargo
 	printf '[source.crates-io]\nreplace-with = "vendored-sources"\n\n[source.vendored-sources]\ndirectory = "vendor"\n' \
 	    > .cargo/config.toml
+	dh_auto_configure $(DOLPHIN) -- -DBUILD_TESTING=OFF
 
 override_dh_auto_build:
 	cargo build --release --offline --features fuse -p wusel
 	$(MAKE) -C integration/nautilus
+	dh_auto_build $(DOLPHIN)
 
 override_dh_auto_test:
 	# Workspace tests run in CI, not per-package build.
@@ -33,6 +38,7 @@ override_dh_auto_install:
 	# reports for *this* system — same Makefile target the AUR PKGBUILD uses,
 	# same reason (see its README).
 	$(MAKE) -C integration/nautilus install DESTDIR=$(CURDIR)/debian/wusel-nautilus
+	dh_auto_install $(DOLPHIN) --destdir=debian/wusel-dolphin
 
 	install -Dm644 integration/icons/at.itbh.Wusel.svg \
 	    debian/wusel/usr/share/icons/hicolor/scalable/apps/at.itbh.Wusel.svg

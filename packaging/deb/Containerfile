@@ -18,6 +18,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential debhelper \
         cargo rustc \
         libnautilus-extension-dev libglib2.0-dev libgtk-4-dev libfuse3-dev pkgconf \
+        cmake extra-cmake-modules gettext qt6-base-dev \
+        libkf6coreaddons-dev libkf6i18n-dev libkf6kio-dev \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /work

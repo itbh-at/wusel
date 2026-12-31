@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 # Wusel DEB packaging
 
-A `debian/` tree for Debian and Ubuntu, building two binary packages **from
+A `debian/` tree for Debian and Ubuntu, building three binary packages **from
 source** — `wusel` (the binary, the systemd user unit and the D-Bus desktop
-integration) and `wusel-nautilus` (the native Nautilus extension and its
-emblem icons) — offline, in the buildroot — the same
+integration), `wusel-nautilus` (the native Nautilus extension and its
+emblem icons) and `wusel-dolphin` (the plugins for KDE Dolphin) — offline, in the buildroot — the same
 approach as [the RPM](../rpm), for the same reason: `sbuild`/`pbuilder`/OBS
 build in a network-less chroot, so anything not built by `dh` itself there
 cannot exist. This is a *native* Debian package (`3.0 (native)`, see
@@ -14,7 +14,9 @@ since this repository *is* the upstream.
 ## Build
 
 On a **Debian/Ubuntu** machine (needs `build-essential debhelper cargo
-rustc libnautilus-extension-dev libglib2.0-dev libgtk-4-dev libfuse3-dev pkgconf`):
+rustc libnautilus-extension-dev libglib2.0-dev libgtk-4-dev libfuse3-dev pkgconf
+cmake extra-cmake-modules gettext qt6-base-dev libkf6coreaddons-dev libkf6i18n-dev
+libkf6kio-dev`):
 
 ```sh
 ./packaging/deb/build-deb.sh
@@ -27,7 +29,7 @@ via podman, same plumbing as the `fuse-*`/`rpm` tasks):
 mise run deb
 ```
 
-Either way both packages land in `./dist/*.deb`.
+Either way the packages land in `./dist/*.deb`.
 
 ## How it works
 
@@ -48,6 +50,7 @@ except for the multiarch `/usr/lib/<triplet>/nautilus/...` extension path,
 which `dpkg-buildpackage`/`pkg-config` resolve for whatever architecture is
 building, same as the RPM's `%{_libdir}`). The extension and emblems go into
 `debian/wusel-nautilus/` through the Makefile's `install DESTDIR=...` target;
+the Dolphin plugins into `debian/wusel-dolphin/` through debhelper's CMake support;
 everything else into `debian/wusel/`.
 
 `wusel` depends on `fuse3` and the auto-detected shared-library deps

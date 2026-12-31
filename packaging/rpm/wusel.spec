@@ -42,19 +42,33 @@ BuildRequires:  nautilus-devel
 BuildRequires:  glib2-devel
 BuildRequires:  gtk4-devel
 BuildRequires:  fuse3-devel
+# The Dolphin plugins. By CMake name where there is one: Fedora and openSUSE
+# call the packages differently.
+BuildRequires:  gcc-c++
+BuildRequires:  cmake
+BuildRequires:  extra-cmake-modules
+BuildRequires:  gettext
+BuildRequires:  cmake(Qt6Core)
+BuildRequires:  cmake(Qt6DBus)
+BuildRequires:  cmake(Qt6Network)
+BuildRequires:  cmake(Qt6Widgets)
+BuildRequires:  cmake(KF6CoreAddons)
+BuildRequires:  cmake(KF6I18n)
+BuildRequires:  cmake(KF6KIO)
 
 # fusermount3 (unprivileged mount) at runtime — the binary links no libfuse; it
 # speaks the kernel protocol itself. libnautilus-extension comes in
 # automatically, as a soname dependency of the extension in the subpackage.
 Requires:       fuse3
-# The Nautilus extension is its own subpackage (below), because its libraries
-# are hard dependencies of whatever package holds it. The GNOME Shell search
+# Each file-manager extension is its own subpackage (below), because its
+# libraries are hard dependencies of whatever package holds it. The GNOME Shell search
 # provider is the wusel binary answering D-Bus and needs no library; it is
 # inert without its host. `Suggests` rather than `Recommends`, because dnf
 # installs weak dependencies by default: on a server, a minimal install or a
 # KDE machine `Recommends` drags in the GNOME stack for a mount that needs
 # `fuse3` and nothing else.
 Suggests:       %{name}-nautilus
+Suggests:       %{name}-dolphin
 Suggests:       gnome-shell
 
 %description
@@ -64,7 +78,8 @@ hydration), instead of mirroring everything locally. It needs no desktop.
 Where there is one, it adds notifications, a cloud-provider entry in the file
 manager's sidebar and a GNOME Shell search provider backed by Nextcloud Unified
 Search — all over D-Bus, with no library dependency. Emblems and the context
-menu in GNOME Files come with %{name}-nautilus.
+menu come with %{name}-nautilus for GNOME Files and with %{name}-dolphin for
+KDE Dolphin.
 
 The mount runs as a systemd *user* service, one instance per account:
     wusel login https://cloud.example.org
@@ -83,6 +98,18 @@ GNOME Files: keep files or folders offline, update them, open them in Nextcloud
 and copy their internal link. A separate package so that a server or a desktop
 without GNOME Files gets the mount without the file-manager libraries this
 extension needs.
+
+%package dolphin
+Summary:        KDE Dolphin integration for Wusel
+Requires:       %{name}%{?_isa} = %{version}-%{release}
+Supplements:    (%{name} and dolphin)
+
+%description dolphin
+Per-file emblems for the offline and sync state, and a "Wusel" context menu in
+KDE Dolphin: keep files or folders offline, update them, open them in Nextcloud
+and copy their internal link. A separate package so that a server or a desktop
+without Dolphin gets the mount without the Qt and KDE libraries these plugins
+need.
 
 %prep
 # Source0 unpacks to %{name}-%{version} (built with `git archive
@@ -110,6 +137,11 @@ EOF
 export CARGO_TARGET_DIR=target
 cargo build --release --offline --features fuse -p wusel
 make -C integration/nautilus %{?_smp_mflags}
+# Plain cmake, not the %%cmake macros: Fedora's and openSUSE's differ in where
+# they expect the source and the build directory.
+CXXFLAGS="%{optflags}" cmake -S integration/dolphin -B target/dolphin \
+    -DCMAKE_INSTALL_PREFIX=%{_prefix} -DCMAKE_INSTALL_LIBDIR=%{_lib} -DBUILD_TESTING=OFF
+cmake --build target/dolphin %{?_smp_mflags}
 
 %install
 LIBDIR=%{_libdir}
@@ -119,6 +151,8 @@ install -Dm755 integration/nautilus/libwusel-nautilus.so %{buildroot}${LIBDIR}/n
 
 install -d %{buildroot}%{_datadir}/icons/hicolor/scalable/emblems
 install -m644 integration/nautilus/emblems/wusel-emblem-*.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/emblems/
+
+DESTDIR=%{buildroot} cmake --install target/dolphin
 
 install -d %{buildroot}%{_datadir}/icons/hicolor/scalable/apps
 install -m644 integration/icons/at.itbh.Wusel.svg %{buildroot}%{_datadir}/icons/hicolor/scalable/apps/
@@ -192,6 +226,13 @@ fi
 # Native Nautilus extension + its emblem icons.
 %{_libdir}/nautilus/extensions-4/libwusel-nautilus.so
 %{_datadir}/icons/hicolor/scalable/emblems/wusel-emblem-*.svg
+
+%files dolphin
+# Two Qt plugins, their emblem icons and the German menu.
+%{_libdir}/qt6/plugins/kf6/overlayicon/wuseloverlay.so
+%{_libdir}/qt6/plugins/kf6/kfileitemaction/wuselfileitemaction.so
+%{_datadir}/icons/hicolor/scalable/emblems/wusel-dolphin-*.svg
+%lang(de) %{_datadir}/locale/de/LC_MESSAGES/wusel-dolphin.mo
 
 %changelog
 * Thu Dec 31 2026 Christoph D. Hermann <christoph.hermann@itbh.at> - 0.6.0-1
