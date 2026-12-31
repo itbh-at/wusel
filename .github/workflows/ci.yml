@@ -115,3 +115,30 @@ jobs:
         run: mise run test
       - name: Build the FUSE frontend (Linux)
         run: mise run build-fuse
+
+  # The only part of the tree the Rust job cannot see: C++ against Qt 6 and KDE
+  # Frameworks 6. Debian 13 has the oldest versions we package for. The tests
+  # bring a stand-in for the daemon and a session bus of their own.
+  dolphin:
+    name: Dolphin plugins (build · test)
+    runs-on: ubuntu-latest
+    container: debian:trixie-slim
+    timeout-minutes: 15
+    env:
+      DEBIAN_FRONTEND: noninteractive
+    steps:
+      - name: Install build dependencies
+        run: >
+          apt-get update && apt-get install -y --no-install-recommends
+          git ca-certificates build-essential dbus-bin dbus-daemon
+          cmake extra-cmake-modules gettext qt6-base-dev
+          libkf6coreaddons-dev libkf6i18n-dev libkf6kio-dev
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Build
+        run: |
+          cmake -S integration/dolphin -B "$RUNNER_TEMP/dolphin"
+          cmake --build "$RUNNER_TEMP/dolphin" -j"$(nproc)"
+      - name: Test
+        run: ctest --test-dir "$RUNNER_TEMP/dolphin" -j3 --output-on-failure
