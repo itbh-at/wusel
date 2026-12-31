@@ -45,7 +45,7 @@ changes.
 
 == Step 1 — Install the packages
 
-Wusel comes as two packages: `wusel`, the mount, and `wusel-nautilus`, which
+You need two packages: `wusel`, the mount, and `wusel-nautilus`, which
 adds emblems and a context menu to Files. Wusel is published as a signed
 repository, so your package manager installs it
 and keeps it updated like anything else. Run the block for your distribution.

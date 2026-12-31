@@ -34,8 +34,8 @@ answers and a stored attribute cannot.
 
 There is one source of status, the engine, and one way to ask it: the
 `wusel-ipc` Unix-domain socket the daemon already serves. Every file manager
-integration — the macOS File Provider extension and the Nautilus extension
-today, KDE's Dolphin and the Windows shell later — is a *thin projector*: it asks the
+integration — the macOS File Provider extension, the Nautilus extension and
+the Dolphin plugins today, the Windows shell later — is a *thin projector*: it asks the
 socket for an object's status and maps the answer onto its own decoration
 vocabulary. None of them link the engine, embed sync logic, or invent their own
 status; none of them write anything onto the file.
@@ -190,7 +190,8 @@ fixing a protocol before its implementations, made concrete.
 The Nautilus extension speaks the socket: it asks with one `stat` per file,
 caches the answer, and drops a cached entry when the daemon's D-Bus
 `FileChanged` signal names that path or a path below it. It does not prime from `enumerate` or
-subscribe to `watch`. The extended attributes have been removed — there is no second
+subscribe to `watch`. The Dolphin plugins do prime from `enumerate`, and use the
+same signal. The extended attributes have been removed — there is no second
 channel left to keep in step. The xref:reference/file-states.adoc[File states]
 reference accordingly describes *what a client renders*, not the interface it
 reads: the interface is this protocol.

@@ -17,10 +17,10 @@ Every channel on this page is fail-soft: on a headless box, on a desktop that
 consumes none of these APIs, or when the session bus is simply absent, the mount
 runs and the integration does nothing.
 
-On Linux all of it is GNOME and Nautilus; the experimental macOS frontend gets
+On Linux all of it works on GNOME; KDE's Dolphin has the emblems and the context
+menu, but no sidebar entry and no search. The experimental macOS frontend gets
 the Finder equivalents from the File Provider framework (see
-xref:explanation/portability.adoc[Portability]). What the Linux side costs, and
-what a KDE equivalent would take, is at the bottom.
+xref:explanation/portability.adoc[Portability]).
 
 == The two channels
 
@@ -293,7 +293,7 @@ sidebar entries, no coordinating daemon.
 === One binary, no GNOME-vs-KDE split
 
 `libcloudproviders` is the **GNOME/Nautilus + GTK** integration; **KDE Dolphin
-does not consume it** (it uses KIO, and would want a Dolphin plugin for per-file
+does not consume it** (it uses KIO, and has plugins of its own for per-file
 overlays). That does not fork the build: the daemon simply owns its bus name and
 exports the objects — on a desktop with no consumer this is inert and harmless
 (fail-soft). A future KDE backend is *another* `Desktop`-behind-the-seam module in
@@ -302,15 +302,16 @@ Everything the binary does over D-Bus — notifications, the sidebar entry, the
 search provider — ships in the one `wusel` package and pulls no library. A
 file-manager extension is different: it is a module the file manager loads, and
 its libraries are hard dependencies of whatever package holds it. So each one
-is its own package, named `wusel-<file manager>`: the Nautilus extension (below)
-is `wusel-nautilus`, which `wusel` only suggests. A machine without GNOME Files
-never sees the Nautilus libraries; the RPM subpackage declares
-`Supplements: (wusel and nautilus)`, so `dnf` and `zypper` add it by themselves
-where Nautilus is installed. Still one build per distribution — the split is in
+is its own package, named `wusel-<file manager>`: `wusel-nautilus` and
+`wusel-dolphin` (both below), which `wusel` only suggests. A machine without GNOME
+Files never sees the Nautilus libraries, one without Dolphin never the KDE ones;
+the RPM subpackages declare `Supplements: (wusel and nautilus)` and
+`Supplements: (wusel and dolphin)`, so `dnf` and `zypper` add each by themselves
+where its file manager is installed. Still one build per distribution — the split is in
 the packages, not in the binary.
 
-Per-file emblems exist for Nautilus (below). Still open (own plugins, reading
-the *same* daemon state): Dolphin, Nemo, Thunar.
+Per-file emblems exist for Nautilus and Dolphin (below). Still open (own plugins,
+reading the *same* daemon state): Nemo, Thunar.
 
 == macOS: the Finder sidebar entry (what names the mount)
 
@@ -427,6 +428,30 @@ a file to hydrate it, and the desktop offers no way to decline a preview for a
 local mount. See
 xref:reference/limitations.adoc#previews-hydrate-files[Known limitations].
 
+== KDE / Dolphin
+
+Two small C++ plugins in `integration/dolphin/` (source, tests and README): a
+`KOverlayIconPlugin` draws the emblems, a `KAbstractFileItemActionPlugin` adds
+the *Wusel* submenu. States, emblems, menu entries and the rules for when an
+entry appears are those of the Nautilus extension, and the actions run the same
+`wusel` commands. To build them by hand see
+xref:how-to/install-from-source.adoc[Install from source].
+
+They differ from the Nautilus extension in how they get there:
+
+* *Emblems never wait.* Dolphin asks for the overlays of an item while it draws,
+  and lets a plugin deliver them later. So a lookup answers from memory only; an
+  unknown item gets its emblem a moment later. One `enumerate` fetches a whole
+  folder.
+* *The menu waits, but not for long.* KIO wants the entries at once, so the menu
+  plugin asks the daemon for the selected items and gives up after 100 ms in
+  total. What has not answered by then is still offered the offline actions.
+* *A lost connection clears the emblems*, and they return with the daemon. A
+  mount that starts later is found without restarting Dolphin.
+
+`FileChanged` refreshes the named file after 150 ms, and the folders above it
+after a second.
+
 == Desktop search (GNOME)
 
 Instead of letting a local indexer walk the mount (a download storm, since
@@ -449,11 +474,6 @@ differs — there is no single mechanism across desktops. The scope check comes
 free: the socket answers for paths under a mount it serves, so a plugin cannot
 decorate a file that merely looks like ours.
 
-* *KDE Dolphin*: a C++ `KOverlayIconPlugin` (emblems) built against KIO/KF6, plus
-  *declarative* KDE ServiceMenus (`.desktop` files, no code) for the actions.
-  Dolphin does not consume `libcloudproviders`, so account-level sync status is
-  not surfaced in the file manager there — per-file emblems and freedesktop
-  notifications carry it instead.
 * *Nemo / Thunar*: their own extension interfaces, speaking the same socket.
 
 How the official Nextcloud client delivers the same two channels — notifications

@@ -14,6 +14,18 @@ the RPM is terse because a package changelog is, this page has room to say why.
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
 
+== Unreleased
+
+=== Added
+
+* **KDE Dolphin.** The new package `wusel-dolphin` brings the emblems and the
+  *Wusel* context menu of GNOME Files to Dolphin on Plasma 6.
+
+=== Fixed
+
+* `wusel update` tells the file manager when it is done, as `pin` and `unpin` do,
+  so the emblem follows.
+
 == 0.6.0 — 2026-12-31
 
 === Added

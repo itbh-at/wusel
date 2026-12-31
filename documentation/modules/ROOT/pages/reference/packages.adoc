@@ -10,13 +10,15 @@ Every `v*` tag builds packages for `x86_64` and `aarch64` and attaches them to a
 https://github.com/itbh-at/wusel/releases/latest[GitHub Release]. To actually
 install one, see xref:how-to/install-a-package.adoc[Install a package].
 
-Wusel comes as two packages:
+Wusel comes as three packages:
 
 `wusel`:: the mount — the binary, the systemd user service, and the desktop
   integration the binary provides itself over D-Bus: notifications, the Files
   sidebar entry and the GNOME Shell search provider.
 `wusel-nautilus`:: the GNOME Files (Nautilus) integration — per-file emblems and
   the *Wusel* context menu. It requires `wusel` of exactly the same version.
+`wusel-dolphin`:: the same for KDE's Dolphin on Plasma 6. Not in the Arch recipe
+  yet.
 
 Integration with a file manager is always its own package, named
 `wusel-<file manager>`, so a machine installs only the file-manager libraries
@@ -66,7 +68,7 @@ The AUR itself is a xref:project/roadmap.adoc[roadmap] item.
 
 == Single files, per release
 
-Every `v*` tag also attaches both packages, per format and architecture, to its
+Every `v*` tag also attaches the packages, per format and architecture, to its
 https://github.com/itbh-at/wusel/releases/latest[GitHub Release]. These exist
 for machines that cannot add a repository, and for distributions the build
 service does not target.
@@ -76,13 +78,15 @@ service does not target.
 | File | Format | Built for
 
 | `wusel-<version>-1.fc44.<arch>.rpm`,
-  `wusel-nautilus-<version>-1.fc44.<arch>.rpm`
+  `wusel-nautilus-<version>-1.fc44.<arch>.rpm`,
+  `wusel-dolphin-<version>-1.fc44.<arch>.rpm`
 | RPM
 | Fedora 44. The `fc44` is not decoration — the package is linked against that
   release's libraries.
 
 | `wusel_<version>_<arch>_debian13.deb`,
-  `wusel-nautilus_<version>_<arch>_debian13.deb`
+  `wusel-nautilus_<version>_<arch>_debian13.deb`,
+  `wusel-dolphin_<version>_<arch>_debian13.deb`
 | Debian package
 | Debian 13 (trixie), and Ubuntu releases close enough to it. A `.deb` filename
   carries no distribution of its own, which is why the target is spelled into
@@ -112,16 +116,19 @@ two more packages on Fedora, nine more on a minimal Debian, none of them GTK.
 The extension is compiled against GTK but does not link it; the few clipboard
 calls it makes resolve inside Nautilus, which has GTK loaded.
 
-`wusel` *suggests* `wusel-nautilus` and `gnome-shell` — not required and not
+`wusel-dolphin` likewise requires `wusel` of the same version, and the Qt 6 and KDE
+Frameworks 6 libraries that Dolphin itself uses.
+
+`wusel` *suggests* `wusel-nautilus`, `wusel-dolphin` and `gnome-shell` — not required and not
 recommended (on Arch, optional dependencies). Neither `dnf` nor `apt` installs
-a suggestion by default, so a server or a KDE machine gets the mount and no
+a suggestion by default, so a server gets the mount and no
 desktop stack. What such a machine loses is the emblems and the context menu;
 the mount itself is unaffected.
 
 The RPM subpackage also declares `Supplements: (wusel and nautilus)`: where
 Nautilus is installed, `dnf` and `zypper` install `wusel-nautilus` along with
-`wusel` on their own. Debian and Ubuntu have no such mechanism, so there
-`wusel-nautilus` is installed by name.
+`wusel` on their own; `wusel-dolphin` declares the same for Dolphin. Debian and
+Ubuntu have no such mechanism, so there both are installed by name.
 
 NOTE: Before 0.2.2 the GNOME pieces were `Recommends`, which both package
 managers *do* install by default.
@@ -188,6 +195,27 @@ managers *do* install by default.
 | `/usr/share/licenses/wusel-nautilus/LICENSE`
 | Licence (Arch). The `.deb` ships `/usr/share/doc/wusel-nautilus/copyright`
   instead.
+|===
+
+=== `wusel-dolphin`
+
+[cols="2,3",options="header"]
+|===
+| Path | What it is
+
+| `/usr/lib*/qt6/plugins/kf6/overlayicon/wuseloverlay.so` (on Debian and Ubuntu
+  `/usr/lib/<triplet>/qt6/plugins/…`)
+| The emblems.
+
+| `/usr/lib*/qt6/plugins/kf6/kfileitemaction/wuselfileitemaction.so`
+| The *Wusel* context submenu, with the same entries as in GNOME Files.
+
+| `/usr/share/icons/hicolor/scalable/emblems/wusel-dolphin-*.svg`
+| The emblem icons: those of `wusel-nautilus` under names of their own, so that
+  both packages can be installed together.
+
+| `/usr/share/locale/de/LC_MESSAGES/wusel-dolphin.mo`
+| The German menu.
 |===
 
 Removing `wusel` — not upgrading it — also deletes the sidebar

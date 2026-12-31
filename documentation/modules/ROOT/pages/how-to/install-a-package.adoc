@@ -37,6 +37,7 @@ install and asks you to confirm its fingerprint.
 `sudo dnf install wusel` is enough on GNOME: where GNOME Files is installed,
 `dnf` adds `wusel-nautilus` (emblems and the context menu) on its own. Naming
 both — `sudo dnf install wusel wusel-nautilus` — does the same and is harmless.
+In the same way it adds `wusel-dolphin` where Dolphin is installed.
 
 == openSUSE Tumbleweed
 
@@ -48,7 +49,7 @@ sudo zypper install wusel
 ----
 
 As on Fedora, `zypper` adds `wusel-nautilus` on its own where GNOME Files is
-installed; naming it as well is harmless.
+installed, and `wusel-dolphin` where Dolphin is; naming them as well is harmless.
 
 == Debian 13
 
@@ -63,8 +64,8 @@ sudo apt install wusel wusel-nautilus
 ----
 
 `apt` does not add `wusel-nautilus` on its own, so name it on a GNOME desktop:
-it brings the emblems and the context menu to GNOME Files. Without GNOME Files,
-`sudo apt install wusel` alone.
+it brings the emblems and the context menu to GNOME Files. For KDE's Dolphin,
+name `wusel-dolphin` instead. Without either, `sudo apt install wusel` alone.
 
 == Ubuntu 26.04
 
@@ -103,7 +104,7 @@ again.
 [[single-file]]
 == A single file, for everything else
 
-Every release also attaches both packages, as RPM and as `.deb`, per architecture to its
+Every release also attaches the packages, as RPM and as `.deb`, per architecture to its
 https://github.com/itbh-at/wusel/releases/latest[GitHub Release]. These are
 *unsigned*, and nothing updates them for you — fetch the next release the same
 way. Use them when you cannot add a repository, or when your distribution is
@@ -116,7 +117,8 @@ sudo dnf install ./wusel-*.rpm                              # RPM-based
 sudo apt install ./wusel_*.deb ./wusel-nautilus_*.deb       # Debian-based
 ----
 
-Without GNOME Files, take only the `wusel` file.
+For Dolphin, take the `wusel-dolphin` file instead of `wusel-nautilus`. Without
+either file manager, take only the `wusel` file.
 
 Use `apt`, not `dpkg -i`. `apt` resolves the dependencies; `dpkg` only reports
 that they are missing.
@@ -167,7 +169,7 @@ host processes when a session starts, so they are not picked up by the running
 one. Log out and back in once.
 
 Faster, if you would rather not: restart Nautilus with `nautilus -q` (it
-relaunches on next use), and restart GNOME Shell — on X11 press kbd:[Alt+F2],
+relaunches on next use) or close all Dolphin windows, and restart GNOME Shell — on X11 press kbd:[Alt+F2],
 type `r`, press kbd:[Enter]; on Wayland only a re-login does it. A full re-login
 always works.
 
@@ -176,7 +178,7 @@ always works.
 The mount needs no desktop. `wusel` brings `fuse3` and nothing else — about
 four packages — and its notifications, sidebar entry and Shell search need no
 further library. The GNOME Files integration is `wusel-nautilus`, and it brings
-only what Nautilus itself uses. On a server or a KDE machine, install `wusel`
-alone; what is then missing is the emblems and the context menu — not the
+only what Nautilus itself uses; `wusel-dolphin` does the same for Dolphin. On a
+server, install `wusel` alone; what is then missing is the emblems and the context menu — not the
 filesystem. See xref:reference/packages.adoc[Packages] and
 xref:reference/platform-support.adoc[Platform support].

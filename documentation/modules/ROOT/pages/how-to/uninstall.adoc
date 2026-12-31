@@ -19,7 +19,8 @@ sudo dnf remove wusel wusel-nautilus            # or: sudo apt remove wusel wuse
 Repeat the first line for every named account you enabled.
 
 On `dnf` and `apt`, removing `wusel` takes `wusel-nautilus` with it, because
-it depends on `wusel`; naming both does the same. On Arch, name both:
+it depends on `wusel`; naming both does the same. The same goes for
+`wusel-dolphin`. On Arch, name both:
 `sudo pacman -R wusel wusel-nautilus`.
 
 Your Nextcloud is untouched throughout. Wusel only ever mounted it.
@@ -28,7 +29,8 @@ Your Nextcloud is untouched throughout. Wusel only ever mounted it.
 
 Everything the packages own: the binary, the systemd unit template, the search
 provider and the default account's sidebar registration from `wusel`; the
-Nautilus extension and its emblem icons from `wusel-nautilus`. Sidebar registrations that Wusel wrote for *named*
+Nautilus extension and its emblem icons from `wusel-nautilus`; the Dolphin plugins
+and theirs from `wusel-dolphin`. Sidebar registrations that Wusel wrote for *named*
 accounts
 (`/usr/share/applications/org.freedesktop.CloudProviders.wusel.*.desktop`) are
 cleaned up too, by the `wusel` package's removal scriptlet — the RPM's `%postun`, the
@@ -99,6 +101,7 @@ systemctl --user daemon-reload
 sudo wusel desktop uninstall-provider            # add --account NAME for each named account
 sudo rm -f /usr/local/bin/wusel                  # or ~/.local/bin/wusel
 cd /path/to/wusel/integration/nautilus && sudo make uninstall
+sudo xargs rm -f < /path/to/wusel/target/dolphin/install_manifest.txt   # the Dolphin plugins
 sudo /path/to/wusel/integration/gnome-search/install.sh --uninstall
 ----
 

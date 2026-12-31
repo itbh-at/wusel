@@ -28,8 +28,9 @@ sync.
 ++++
 
 It runs best on Linux, where the mount is a FUSE filesystem — on any desktop, or
-on a server with none at all — and the parts that make it feel native (the
-sidebar entry, the per-file emblems, the search) are GNOME and Nautilus. macOS
+on a server with none at all. The parts that make it feel native (the sidebar
+entry, the per-file emblems, the search) are all there on GNOME; KDE's Dolphin has
+the emblems and the context menu. macOS
 has experimental support too, as a native Finder integration.
 xref:reference/platform-support.adoc[Platform support] says exactly what runs
 where.

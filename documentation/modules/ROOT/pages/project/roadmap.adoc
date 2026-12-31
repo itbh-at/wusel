@@ -266,10 +266,10 @@ exists to avoid.
   identity provider; today an app password outlives a user disabled there. Not
   scheduled: it needs the 401 state above and an auth layer behind the WebDAV
   client, which still hard-codes Basic auth at every call.
-* ⬜ *KDE — the same feature set*: the cloud folder via KIO, per-file overlays via
-  a C++ `KOverlayIconPlugin` speaking the same status socket, pin/unpin
-  via KDE ServiceMenus, a Baloo config exclude, and a KRunner/Milou search
-  provider (Nemo/Thunar speak the same socket where cheap).
+* ⬜ *KDE — the rest of the feature set*: the cloud folder via KIO, a Baloo config
+  exclude, and a KRunner/Milou search provider. Emblems and the context menu in
+  Dolphin are done (`wusel-dolphin`). Nemo/Thunar speak the same socket where
+  cheap.
 * ⬜ [[configuration-ui]]*A configuration UI on top of the CLI*: an optional
   graphical helper to log in, add accounts and change options without the
   terminal — deliberately *not* a permanent system-tray applet. It is a normal
