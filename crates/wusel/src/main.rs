@@ -1984,6 +1984,7 @@ fn cmd_update(account: &Account, path: &str) -> anyhow::Result<()> {
     let count = provider
         .refresh(&remote)
         .context("could not bring the pinned copy up to date")?;
+    announce_emblem(&account, &remote);
     if count == 0 {
         println!("{} is already up to date.", pin_label(&remote));
     } else {
