@@ -254,6 +254,10 @@ once) |aborting mid-chunked-upload leaves half an object on the server
 
 |Upload |`rename` |**Queue** |the office-suite atomic save; ordering is everything
 
+|Upload |upload or `rename` of a file that takes this one's place |**Wait** |two
+objects here, one document on the server: the second save asserts the version the
+first one lands as
+
 |Conflict resolution |anything |**Queue** |it owns the scratch
 
 |Listing |second listing |**Join** |one PROPFIND answers both

@@ -14,6 +14,25 @@ the RPM is terse because a package changelog is, this page has room to say why.
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
 
+== Unreleased
+
+=== Fixed
+
+* **Saving through a temporary file no longer overwrites a newer version.** A
+  rename onto an existing document replaced whatever the server held by then. It
+  now updates the document only if that is still the version known here, and
+  otherwise keeps both, as a conflicted copy. The document also keeps its file id,
+  shares and version history. A rename to a name that somebody else has taken
+  meanwhile, or onto a folder that is not empty, fails with `EEXIST` instead of
+  deleting what is there. Replacing a document this way takes as long as an
+  upload, and the folder waits for it.
+
+* A new file whose name somebody else has taken before its upload got through
+  becomes a conflicted copy instead of overwriting theirs.
+
+* Saving a document that was deleted on the server meanwhile brings it back under
+  its name instead of leaving only a conflicted copy.
+
 == 0.6.0 — 2026-12-31
 
 === Added

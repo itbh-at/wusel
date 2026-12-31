@@ -115,6 +115,8 @@ impl StateDb {
                 permissions TEXT NOT NULL DEFAULT '',         -- oc:permissions letters
                 group_root  INTEGER NOT NULL DEFAULT 0,       -- root of a Team/Group folder?
                 exec        INTEGER NOT NULL DEFAULT 0,       -- executable bit; local only, never synced
+                created_at  INTEGER NOT NULL DEFAULT 0,       -- unix µs; 0 = not created here
+                etag_since  INTEGER NOT NULL DEFAULT 0,       -- unix µs a listing brought `etag`; 0 = ours, or there from the start
                 UNIQUE(parent, name)
             );
             CREATE INDEX IF NOT EXISTS idx_nodes_parent ON nodes(parent);
@@ -127,7 +129,7 @@ impl StateDb {
             CREATE TABLE IF NOT EXISTS pending_uploads (
                 object_id   INTEGER PRIMARY KEY,
                 remote_path TEXT    NOT NULL,
-                base_etag   TEXT    NOT NULL DEFAULT '',  -- precondition; '' = must-not-exist
+                base_etag   TEXT    NOT NULL DEFAULT '',  -- precondition; '' = must-not-exist, '*' = version unknown
                 mtime       INTEGER,                      -- X-OC-Mtime to send, if set
                 state       TEXT    NOT NULL DEFAULT 'pending',  -- pending | uploading | error
                 attempts    INTEGER NOT NULL DEFAULT 0,
@@ -148,12 +150,36 @@ impl StateDb {
             "ALTER TABLE nodes ADD COLUMN permissions TEXT NOT NULL DEFAULT ''",
             "ALTER TABLE nodes ADD COLUMN group_root INTEGER NOT NULL DEFAULT 0",
             "ALTER TABLE nodes ADD COLUMN exec INTEGER NOT NULL DEFAULT 0",
+            "ALTER TABLE nodes ADD COLUMN created_at INTEGER NOT NULL DEFAULT 0",
         ] {
             if let Err(e) = self.conn.execute(stmt, []) {
                 if !e.to_string().contains("duplicate column name") {
                     return Err(e.into());
                 }
             }
+        }
+        // Databases without this column are from a version that recorded an empty
+        // base also for an upload onto a file that is on the server, and looked at
+        // the row when sending it. Now it means "must not exist", so those say what
+        // the row knows. Together with the column, because it must happen once.
+        let tx = self.conn.unchecked_transaction()?;
+        match tx.execute(
+            "ALTER TABLE nodes ADD COLUMN etag_since INTEGER NOT NULL DEFAULT 0",
+            [],
+        ) {
+            Ok(_) => {
+                tx.execute(
+                    "UPDATE pending_uploads
+                     SET base_etag = iif(n.etag = '', ?1, n.etag)
+                     FROM nodes n
+                     WHERE n.inode = object_id AND base_etag = ''
+                       AND (n.file_id IS NOT NULL OR n.etag != '')",
+                    [wusel_fsm::UNKNOWN_VERSION],
+                )?;
+                tx.commit()?;
+            }
+            Err(e) if e.to_string().contains("duplicate column name") => {}
+            Err(e) => return Err(e.into()),
         }
         Ok(())
     }
@@ -188,6 +214,17 @@ impl StateDb {
     ) -> Result<()> {
         let tx = self.write_tx()?;
 
+        // When what this listing brings was learnt (see `replaceable_version`). A
+        // first listing says nothing about that: its files may be years old.
+        let now = now_micros();
+        let listed_before: bool = tx
+            .query_row(
+                "SELECT children_loaded FROM nodes WHERE inode = ?1",
+                [parent],
+                |r| r.get(0),
+            )
+            .optional()?
+            .unwrap_or(false);
         let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
         for c in children {
             let name = basename(&c.path);
@@ -221,9 +258,13 @@ impl StateDb {
                 }
             }
             tx.execute(
-                r#"INSERT INTO nodes(parent, name, path, is_dir, size, etag, mtime, file_id, permissions, group_root)
-                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)
+                r#"INSERT INTO nodes(parent, name, path, is_dir, size, etag, mtime, file_id, permissions, group_root, etag_since)
+                   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
                    ON CONFLICT(parent, name) DO UPDATE SET
+                       -- From no version to one is usually our own upload, whose
+                       -- answer did not name it: nothing new.
+                       etag_since = CASE WHEN etag IN ('', excluded.etag)
+                                         THEN etag_since ELSE ?12 END,
                        size=excluded.size, etag=excluded.etag,
                        mtime=excluded.mtime, file_id=excluded.file_id,
                        permissions=excluded.permissions,
@@ -242,6 +283,8 @@ impl StateDb {
                     // "is this a group folder's root" is the only question
                     // anything downstream asks.
                     crate::model::is_group_folder_root(&c.mount_type, c.is_mount_root) as i64,
+                    if listed_before { now } else { 0 },
+                    now,
                 ],
             )?;
         }
@@ -302,9 +345,9 @@ impl StateDb {
             format!("{parent_path}/{name}")
         };
         self.conn.execute(
-            r#"INSERT INTO nodes(parent, name, path, is_dir, size, etag, mtime, file_id, permissions, group_root)
-               VALUES (?1, ?2, ?3, 0, 0, '', ?4, NULL, '', 0)"#,
-            rusqlite::params![parent, name, path, now_secs() as i64],
+            r#"INSERT INTO nodes(parent, name, path, is_dir, size, etag, mtime, file_id, permissions, group_root, created_at)
+               VALUES (?1, ?2, ?3, 0, 0, '', ?4, NULL, '', 0, ?5)"#,
+            rusqlite::params![parent, name, path, now_secs() as i64, now_micros()],
         )?;
         let inode = self.conn.last_insert_rowid() as u64;
         self.node_by_inode(inode)?
@@ -482,16 +525,16 @@ impl StateDb {
     /// Descendant paths are rewritten iteratively via the parent links (no
     /// `LIKE` on the old prefix, so names containing `%`/`_` are safe).
     ///
-    /// Returns `(old_path, new_path)`: pins are keyed by path and live outside
-    /// this database ([`crate::pins`]), so the caller is the one that can carry
-    /// them over — a rename must not quietly end a "keep offline" promise. A
+    /// An upload still owed for the node follows in the same transaction: its
+    /// record gets the new path and, if the node was never on the server, the
+    /// version it now replaces. Without that a restart right after the rename
+    /// would resume the upload as a creation and collide with the document.
+    ///
+    /// Returns what moved where (see [`Moved`]): pins are keyed by path and live
+    /// outside this database ([`crate::pins`]), so the caller is the one that can
+    /// carry them over — a rename must not quietly end a "keep offline" promise. A
     /// move **into the node's own subtree** is refused (see `descends_from`).
-    pub fn move_subtree(
-        &mut self,
-        inode: u64,
-        new_parent: u64,
-        new_name: &str,
-    ) -> Result<(String, String)> {
+    pub fn move_subtree(&mut self, inode: u64, new_parent: u64, new_name: &str) -> Result<Moved> {
         let tx = self.write_tx()?;
         // A cyclic parent link would make the rewrite walk below push children
         // forever (it would never pop its way out), so this is not a nicety: it
@@ -524,18 +567,32 @@ impl StateDb {
         // constraint. That is not an exotic case: every atomic save (GNOME's
         // .goutputstream-*, LibreOffice's temporaries) renames onto the file
         // being saved, and the failure surfaced as EIO on Ctrl+S.
-        let occupant: Option<(u64, Option<u64>, String, String)> = tx
+        type Occupant = (u64, Option<u64>, String, String, i64);
+        let occupant: Option<Occupant> = tx
             .query_row(
-                "SELECT inode, file_id, etag, permissions FROM nodes
+                "SELECT inode, file_id, etag, permissions, etag_since FROM nodes
                  WHERE parent = ?1 AND name = ?2 AND inode != ?3",
                 rusqlite::params![new_parent, new_name, inode],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()?;
-        if let Some((old_inode, file_id, etag, permissions)) = &occupant {
+        let mut replaced = None;
+        if let Some((old_inode, ..)) = &occupant {
+            // Before its rows go: the answer is read from them.
+            let version = replaceable_version(&tx, *old_inode, inode)?;
             delete_subtree(&tx, *old_inode)?;
-            let _ = (file_id, etag, permissions);
+            tx.execute(
+                "UPDATE pending_uploads SET base_etag = ?2 WHERE object_id = ?1
+                 AND EXISTS (SELECT 1 FROM nodes
+                             WHERE inode = ?1 AND file_id IS NULL AND etag = '')",
+                rusqlite::params![inode, version],
+            )?;
+            replaced = Some((*old_inode, version));
         }
+        tx.execute(
+            "UPDATE pending_uploads SET remote_path = ?2 WHERE object_id = ?1",
+            rusqlite::params![inode, new_path],
+        )?;
         tx.execute(
             "UPDATE nodes SET parent = ?2, name = ?3, path = ?4 WHERE inode = ?1",
             rusqlite::params![inode, new_parent, new_name, path],
@@ -571,9 +628,11 @@ impl StateDb {
             }
         }
         // Whoever replaces a file takes over its identity on the server: same
-        // remote resource, new contents. Only when the mover has none of its
-        // own — a server-side MOVE has already settled that case, and the
-        // resource that survives there is the one that moved.
+        // remote resource, new contents. A file on the server is never replaced
+        // by a MOVE but updated from the mover, whose own resource is deleted
+        // (`Job::ReplaceRemote`), so this holds for a mover with an identity of
+        // its own as well. What was never on the server, or is a directory, has
+        // nothing to pass on: there the mover keeps what it has.
         //
         // Without this, an atomic save uploads as a *creation*: the machine
         // asserts "must not exist", the server answers 412 because the file it
@@ -581,15 +640,20 @@ impl StateDb {
         // "(conflicted copy)" instead of in their document. Inheriting the ETag
         // turns it into the ordinary overwrite it is — while still asserting
         // something, so a genuine server-side change in between is still caught.
-        if let Some((_, file_id, etag, permissions)) = occupant {
+        if let Some((_, file_id, etag, permissions, etag_since)) = occupant {
             tx.execute(
-                "UPDATE nodes SET file_id = ?2, etag = ?3, permissions = ?4
-                 WHERE inode = ?1 AND file_id IS NULL",
-                rusqlite::params![inode, file_id, etag, permissions],
+                "UPDATE nodes SET file_id = ?2, etag = ?3, permissions = ?4, etag_since = ?5
+                 WHERE inode = ?1 AND ((file_id IS NULL AND etag = '')
+                    OR (is_dir = 0 AND (?2 IS NOT NULL OR ?3 != '')))",
+                rusqlite::params![inode, file_id, etag, permissions, etag_since],
             )?;
         }
         tx.commit()?;
-        Ok((old_path, new_path))
+        Ok(Moved {
+            from: old_path,
+            to: new_path,
+            replaced,
+        })
     }
 
     /// Delete every file node that was never materialised on the server (no file
@@ -668,10 +732,28 @@ impl StateDb {
     /// content cache stays valid and change detection does not re-download it.
     pub fn set_etag_size(&self, inode: u64, etag: &str, size: u64) -> Result<()> {
         self.conn.execute(
-            "UPDATE nodes SET etag = ?2, size = ?3 WHERE inode = ?1",
+            "UPDATE nodes SET etag = ?2, size = ?3, etag_since = 0 WHERE inode = ?1",
             rusqlite::params![inode, etag, size as i64],
         )?;
         Ok(())
+    }
+
+    /// The same for a version that is somebody else's: found on the server where
+    /// an upload of ours met a conflict.
+    pub fn set_foreign_etag_size(&self, inode: u64, etag: &str, size: u64) -> Result<()> {
+        self.conn.execute(
+            "UPDATE nodes SET size = ?3, etag = ?2,
+                 etag_since = CASE WHEN etag = ?2 THEN etag_since ELSE ?4 END
+             WHERE inode = ?1",
+            rusqlite::params![inode, etag, size as i64, now_micros()],
+        )?;
+        Ok(())
+    }
+
+    /// The version of the file `target` that the file `by` may replace.
+    /// See [`replaceable_version`].
+    pub fn replaceable_version(&self, target: u64, by: u64) -> Result<String> {
+        replaceable_version(&self.conn, target, by)
     }
 
     // --- Pending uploads (asynchronous write-back) --------------------------
@@ -754,17 +836,6 @@ impl StateDb {
         self.conn.execute(
             "UPDATE pending_uploads SET attempts = attempts + 1 WHERE object_id = ?1",
             rusqlite::params![object.0 as i64],
-        )?;
-        Ok(())
-    }
-
-    /// Follow a rename: the same bytes now belong at a new path. This is what
-    /// keeps the office-suite atomic save correct — the buffer committed under
-    /// the temporary name uploads to the document it was renamed onto.
-    pub fn move_pending_upload(&self, object: ObjectId, new_remote_path: &str) -> Result<()> {
-        self.conn.execute(
-            "UPDATE pending_uploads SET remote_path = ?2 WHERE object_id = ?1",
-            rusqlite::params![object.0 as i64, new_remote_path],
         )?;
         Ok(())
     }
@@ -920,6 +991,59 @@ fn delete_subtree(tx: &rusqlite::Transaction, inode: u64) -> Result<usize> {
     Ok(to_delete.len())
 }
 
+/// How long after a listing brought a version it still counts as news for a file
+/// that was created before it. A save through a temporary file is over long before
+/// that; what is renamed later is a file of its own, moved by somebody who had all
+/// that time to see what is at the new name.
+const NEWS_MICROS: i64 = 5 * 60 * 1_000_000;
+
+/// The version of `target` that the content of `by` may replace, as the base an
+/// upload asserts: empty for "none", [`wusel_fsm::UNKNOWN_VERSION`] if the file is
+/// on the server at a version nobody knows.
+///
+/// Not simply the row's. A save through a temporary file starts when the temporary
+/// is created, and any listing after that — the one that follows the temporary's
+/// own upload is enough — may tell the row of a version the save knows nothing of.
+/// So a version learnt later than `by` was created is not replaceable, unless it
+/// is no news any more, or the clock was ahead when it came. An edit of `target` that is still owed knows best: the
+/// version it was made from.
+fn replaceable_version(conn: &Connection, target: u64, by: u64) -> Result<String> {
+    let now = now_micros();
+    Ok(conn.query_row(
+        "SELECT coalesce(
+             (SELECT base_etag FROM pending_uploads WHERE object_id = t.inode),
+             CASE WHEN t.etag = '' THEN iif(t.file_id IS NULL, '', ?3)
+                  WHEN t.etag_since >= b.created_at AND b.created_at > 0
+                       AND t.etag_since BETWEEN ?4 AND ?5 THEN ''
+                  ELSE t.etag END)
+         FROM nodes t, nodes b WHERE t.inode = ?1 AND b.inode = ?2",
+        rusqlite::params![
+            target,
+            by,
+            wusel_fsm::UNKNOWN_VERSION,
+            now - NEWS_MICROS + 1,
+            now
+        ],
+        |r| r.get(0),
+    )?)
+}
+
+/// What [`StateDb::move_subtree`] did.
+#[derive(Debug)]
+pub struct Moved {
+    pub from: String,
+    pub to: String,
+    /// The inode of the row that held the name before, if one did, and the version
+    /// of it that was replaced (see [`replaceable_version`]).
+    pub replaced: Option<(u64, String)>,
+}
+
+fn now_micros() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| i64::try_from(d.as_micros()).unwrap_or(i64::MAX))
+}
+
 fn now_secs() -> u64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -975,7 +1099,8 @@ pub struct PendingUpload {
     pub object: ObjectId,
     /// The upload target, account-relative — stored, not re-derived.
     pub remote_path: String,
-    /// The version the edit is based on; empty means "must not exist yet".
+    /// The version the edit is based on; empty means "must not exist yet",
+    /// [`wusel_fsm::UNKNOWN_VERSION`] that it is there at a version nobody knows.
     pub base_etag: String,
     /// A modification time to send as `X-OC-Mtime`, if one was set.
     pub mtime: Option<i64>,
@@ -1282,7 +1407,7 @@ mod tests {
         let photos = db.node_by_path("Photos").unwrap().unwrap();
         let archive = db.node_by_path("Archive").unwrap().unwrap();
 
-        let (from, to) = db
+        let Moved { from, to, .. } = db
             .move_subtree(photos.inode, archive.inode, "Bilder")
             .unwrap();
         assert_eq!((from.as_str(), to.as_str()), ("Photos", "Archive/Bilder"));
@@ -1312,7 +1437,8 @@ mod tests {
 
         // UNIQUE(parent, name) would reject this outright without the occupant
         // being cleared first — which is what surfaced as EIO on Ctrl+S.
-        let (from, to) = db.move_subtree(tmp, ROOT_INODE, "Notes.txt").unwrap();
+        let Moved { from, to, replaced } = db.move_subtree(tmp, ROOT_INODE, "Notes.txt").unwrap();
+        assert_eq!(replaced, Some((target.inode, target.etag.clone())));
         assert_eq!(
             (from.as_str(), to.as_str()),
             (".goutputstream-ABC", "Notes.txt")
@@ -1328,29 +1454,171 @@ mod tests {
         assert_eq!(now.etag, target.etag, "…including the version to assert");
     }
 
-    /// A node that already has a server identity keeps its own: a server-side
-    /// MOVE has settled that case, and the resource that survives there is the
-    /// one that moved, not the one it landed on.
+    /// A file on the server is replaced by updating it, so it is that resource
+    /// which survives, not the mover's. A name nothing on the server stands
+    /// behind passes nothing on, and neither does a directory: those are moved
+    /// there, and what moved keeps its identity.
     #[test]
-    fn a_materialised_mover_keeps_its_own_identity() {
+    fn a_replaced_server_file_passes_on_its_identity_and_nothing_else_does() {
         let mut db = StateDb::open_in_memory().unwrap();
-        let with_id = |path: &str, id: u64| RemoteEntry {
+        let with_id = |path: &str, is_dir: bool, id: u64| RemoteEntry {
             file_id: Some(id),
-            ..entry(path, false)
+            ..entry(path, is_dir)
         };
         db.reconcile_children(
             ROOT_INODE,
             "",
-            &[with_id("a.txt", 11), with_id("b.txt", 22)],
+            &[
+                with_id("a.txt", false, 11),
+                with_id("b.txt", false, 22),
+                with_id("c.txt", false, 33),
+                with_id("dir", true, 44),
+                with_id("empty", true, 55),
+            ],
         )
         .unwrap();
-        let a = db.node_by_path("a.txt").unwrap().unwrap();
-        let b = db.node_by_path("b.txt").unwrap().unwrap();
-        assert_ne!(a.file_id, b.file_id, "two distinct server resources");
+        db.insert_local_file(ROOT_INODE, "local.txt").unwrap();
+        let mut moved = |from: &str, to: &str| {
+            let mover = db.node_by_path(from).unwrap().unwrap();
+            db.move_subtree(mover.inode, ROOT_INODE, to).unwrap();
+            db.node_by_path(to).unwrap().unwrap().file_id
+        };
+        assert_eq!(moved("a.txt", "b.txt"), Some(22), "updated in place");
+        assert_eq!(moved("c.txt", "local.txt"), Some(33), "moved there");
+        assert_eq!(moved("dir", "empty"), Some(44), "moved there");
+    }
 
-        db.move_subtree(a.inode, ROOT_INODE, "b.txt").unwrap();
-        let now = db.node_by_path("b.txt").unwrap().unwrap();
-        assert_eq!(now.file_id, a.file_id, "the mover's own identity survives");
+    /// Which version a rename may replace, by when it was learnt.
+    #[test]
+    fn a_version_learnt_during_a_save_is_not_replaceable() {
+        let mut db = StateDb::open_in_memory().unwrap();
+        let at = |path: &str, etag: &str| RemoteEntry {
+            etag: etag.into(),
+            ..entry(path, false)
+        };
+        let list = |db: &mut StateDb, files: &[RemoteEntry]| {
+            db.reconcile_children(ROOT_INODE, "", files).unwrap();
+        };
+        let inode = |db: &StateDb, path: &str| db.node_by_path(path).unwrap().unwrap().inode;
+
+        // A file created before the folder was ever listed replaces what is there.
+        let early = db.insert_local_file(ROOT_INODE, "early").unwrap().inode;
+        list(&mut db, &[at("doc", "v1"), at("old", "o1")]);
+        let doc = inode(&db, "doc");
+        assert_eq!(db.replaceable_version(doc, early).unwrap(), "v1");
+
+        // Changed elsewhere before the save began: that is what was opened.
+        list(&mut db, &[at("doc", "v2"), at("old", "o1")]);
+        let tmp = db.insert_local_file(ROOT_INODE, "tmp").unwrap().inode;
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "v2");
+
+        // Changed, or created, elsewhere while the save is running.
+        list(
+            &mut db,
+            &[at("doc", "v3"), at("old", "o1"), at("new", "n1")],
+        );
+        let (old, new) = (inode(&db, "old"), inode(&db, "new"));
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "");
+        assert_eq!(db.replaceable_version(new, tmp).unwrap(), "");
+        // A file that was not created here is moved by somebody who looked now.
+        assert_eq!(db.replaceable_version(doc, old).unwrap(), "v3");
+
+        // It stays that way across a conflict, and ends with a version of ours.
+        db.set_foreign_etag_size(doc, "v3", 1).unwrap();
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "");
+        db.set_etag_size(doc, "v4", 1).unwrap();
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "v4");
+        db.set_foreign_etag_size(doc, "v5", 1).unwrap();
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "");
+
+        // No news any more.
+        db.conn
+            .execute(
+                "UPDATE nodes SET etag_since = etag_since - ?1, created_at = created_at - ?1",
+                [NEWS_MICROS],
+            )
+            .unwrap();
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "v5");
+
+        // On the server at a version nobody knows, and not on it at all.
+        db.set_etag_size(doc, "", 1).unwrap();
+        assert_eq!(
+            db.replaceable_version(doc, tmp).unwrap(),
+            wusel_fsm::UNKNOWN_VERSION
+        );
+        assert_eq!(db.replaceable_version(early, tmp).unwrap(), "");
+
+        // An owed edit names the version it was made from.
+        db.mark_pending_upload(ObjectId(doc), "doc", "v1", None)
+            .unwrap();
+        assert_eq!(db.replaceable_version(doc, tmp).unwrap(), "v1");
+    }
+
+    /// A listing taken while the clock was ahead must not outrank every save
+    /// until the clock gets there.
+    #[test]
+    fn a_version_learnt_in_the_future_is_replaceable() {
+        let mut db = StateDb::open_in_memory().unwrap();
+        db.reconcile_children(ROOT_INODE, "", &[entry("doc", false)])
+            .unwrap();
+        let doc = db.node_by_path("doc").unwrap().unwrap();
+        let tmp = db.insert_local_file(ROOT_INODE, "tmp").unwrap().inode;
+        db.conn
+            .execute(
+                "UPDATE nodes SET etag_since = ?2 WHERE inode = ?1",
+                rusqlite::params![doc.inode, now_micros() + 2 * NEWS_MICROS],
+            )
+            .unwrap();
+        assert_eq!(db.replaceable_version(doc.inode, tmp).unwrap(), doc.etag);
+    }
+
+    /// 0.6.0 recorded an empty base for a save whose version it did not know, and
+    /// worked it out from the row when uploading. Such a save must not turn into
+    /// a creation with the upgrade.
+    #[test]
+    fn an_upload_owed_from_an_older_version_keeps_its_base() {
+        let path = std::env::temp_dir().join(format!("wusel-owed-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut db = StateDb::open(&path).unwrap();
+        db.reconcile_children(
+            ROOT_INODE,
+            "",
+            &[entry("doc", false), entry("no-etag", false)],
+        )
+        .unwrap();
+        let inode = |db: &StateDb, path: &str| db.node_by_path(path).unwrap().unwrap().inode;
+        let (doc, no_etag) = (inode(&db, "doc"), inode(&db, "no-etag"));
+        db.set_etag_size(no_etag, "", 1).unwrap();
+        let new = db.insert_local_file(ROOT_INODE, "new").unwrap().inode;
+        for (object, name) in [(doc, "doc"), (no_etag, "no-etag"), (new, "new")] {
+            db.mark_pending_upload(ObjectId(object), name, "", None)
+                .unwrap();
+        }
+        let base = |db: &StateDb, object: u64| {
+            let owed = db.pending_upload(ObjectId(object)).unwrap();
+            owed.unwrap().base_etag
+        };
+        db.conn
+            .execute_batch(
+                "ALTER TABLE nodes DROP COLUMN created_at;
+                 ALTER TABLE nodes DROP COLUMN etag_since;",
+            )
+            .unwrap();
+        drop(db);
+
+        let db = StateDb::open(&path).unwrap();
+        assert_eq!(base(&db, doc), "e");
+        assert_eq!(base(&db, no_etag), wusel_fsm::UNKNOWN_VERSION);
+        assert_eq!(base(&db, new), "");
+        // Only once: from now on an empty base means what it says.
+        db.mark_pending_upload(ObjectId(doc), "doc", "", None)
+            .unwrap();
+        drop(db);
+        let db = StateDb::open(&path).unwrap();
+        assert_eq!(base(&db, doc), "");
+
+        drop(db);
+        let _ = std::fs::remove_file(&path);
     }
 
     /// A database from before pins moved out still has the table; a fresh one
@@ -1673,17 +1941,19 @@ mod tests {
 
     #[test]
     fn a_move_follows_the_bytes_and_clear_forgets_them() {
-        let db = StateDb::open_in_memory().unwrap();
-        let obj = wusel_fsm::ObjectId(7);
-        db.mark_pending_upload(obj, ".goutputstream-XYZ", "", None)
+        let mut db = StateDb::open_in_memory().unwrap();
+        db.reconcile_children(ROOT_INODE, "", &[entry("report.odt", false)])
             .unwrap();
+        let tmp = db.insert_local_file(ROOT_INODE, "tmp").unwrap().inode;
+        let obj = ObjectId(tmp);
+        db.mark_pending_upload(obj, "tmp", "", None).unwrap();
         // The office-suite atomic save: the temp file is renamed onto the
-        // document, so its pending upload must follow to the document's path.
-        db.move_pending_upload(obj, "report.odt").unwrap();
-        assert_eq!(
-            db.pending_upload(obj).unwrap().unwrap().remote_path,
-            "report.odt"
-        );
+        // document, so its pending upload must follow to the document's path, and
+        // is an update of the document from then on.
+        db.move_subtree(tmp, ROOT_INODE, "report.odt").unwrap();
+        let p = db.pending_upload(obj).unwrap().unwrap();
+        assert_eq!(p.remote_path, "report.odt");
+        assert_eq!(p.base_etag, "e");
 
         db.clear_pending_upload(obj).unwrap();
         assert!(db.pending_upload(obj).unwrap().is_none());

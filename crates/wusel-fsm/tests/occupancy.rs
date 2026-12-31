@@ -601,9 +601,20 @@ fn renaming_a_temporary_onto_a_document_publishes_what_it_holds() {
     assert_eq!(jobs(&actions), vec![Job::ReadNode { object: child }]);
     assert!(m.is_busy(parent), "the directory is occupied for the move");
 
-    // It exists locally and has never been on the server, so the rename is ours
-    // alone — rows only, no server-side MOVE.
+    // What it lands on is looked at first.
     let actions = m.on_completion(child, temporary());
+    assert_eq!(
+        jobs(&actions),
+        vec![Job::ReadTarget {
+            parent,
+            name: "Notes.txt".into(),
+            by: child,
+        }]
+    );
+
+    // The temporary exists locally and has never been on the server, so the
+    // rename is ours alone — rows only, no server-side MOVE.
+    let actions = m.on_completion(child, document("v1"));
     assert_eq!(
         jobs(&actions),
         vec![Job::MoveRows {
@@ -613,11 +624,22 @@ fn renaming_a_temporary_onto_a_document_publishes_what_it_holds() {
         }]
     );
 
-    let actions = m.on_completion(child, Completion::Done);
+    let actions = m.on_completion(
+        child,
+        Completion::Replaced {
+            object: DOCUMENT,
+            etag: "v1".into(),
+        },
+    );
     assert_eq!(answers(&actions), vec![(vec![RequestId(1)], Outcome::Ok)]);
     assert!(
         !m.is_busy(parent),
         "the directory is released with the move"
+    );
+    assert_eq!(
+        m.registry().facts(child).base_etag,
+        "v1",
+        "its upload rests on the version it replaces"
     );
     assert!(
         actions.iter().any(|a| matches!(
@@ -628,6 +650,364 @@ fn renaming_a_temporary_onto_a_document_publishes_what_it_holds() {
             } if *object == child
         )),
         "the renamed buffer must be published under its new name: {actions:?}"
+    );
+}
+
+/// The document the saves below are for.
+const DOCUMENT: ObjectId = ObjectId(77);
+
+/// It holds the name, and its version `etag` may be replaced.
+fn document(etag: &str) -> Completion {
+    Completion::Target {
+        node: NodeFacts {
+            id: DOCUMENT,
+            found: true,
+            parent: A,
+            writable: true,
+            materialised: true,
+            identified: true,
+            etag: etag.into(),
+            ..NodeFacts::default()
+        },
+        base: etag.into(),
+    }
+}
+
+/// Start renaming `child` (in `A`) onto the document, up to the point where the
+/// document's row is asked for.
+fn rename_onto_document(m: &mut Machine, id: u64, child: ObjectId, materialised: bool) {
+    let row = || {
+        Completion::Node(NodeFacts {
+            id: child,
+            found: true,
+            parent: A,
+            writable: true,
+            materialised,
+            ..NodeFacts::default()
+        })
+    };
+    let a = m.on_request(req(
+        id,
+        A,
+        Intent::Move {
+            from_name: "tmp".into(),
+            to_parent: A,
+            to_name: "Notes.txt".into(),
+        },
+    ));
+    assert!(matches!(only_job(&a), Job::ReadChild { .. }));
+    let a = m.on_completion(A, row());
+    assert_eq!(only_job(&a), Job::ReadNode { object: child });
+    let a = m.on_completion(child, row());
+    assert!(matches!(only_job(&a), Job::ReadTarget { .. }));
+}
+
+/// Publish `object` up to the point where the size of its buffer is asked for.
+fn publish_until_size(m: &mut Machine, object: ObjectId, materialised: bool) {
+    let a = m.on_request(req(900, object, Intent::Publish));
+    assert_eq!(only_job(&a), Job::ReadNode { object });
+    let _ = m.on_completion(
+        object,
+        Completion::Node(NodeFacts {
+            id: object,
+            found: true,
+            parent: A,
+            writable: true,
+            materialised,
+            ..NodeFacts::default()
+        }),
+    );
+    let a = m.on_completion(object, Completion::Done);
+    assert_eq!(only_job(&a), Job::BufferSize { object });
+}
+
+fn dirty_buffer(base: &str) -> Buffer {
+    let mut buffer = Buffer::new(base.into());
+    buffer.dirty = true;
+    buffer
+}
+
+/// A temporary that is on the server already takes a document's place there by
+/// updating it, never by a `MOVE` onto it.
+#[test]
+fn an_uploaded_temporary_updates_the_document_it_replaces() {
+    let mut m = Machine::new();
+    rename_onto_document(&mut m, 1, B, true);
+    let a = m.on_completion(B, document("v1"));
+    assert_eq!(
+        only_job(&a),
+        Job::ReplaceRemote {
+            object: B,
+            target: DOCUMENT,
+            precondition: Precondition::Match("v1".into()),
+            edit_of: None,
+        }
+    );
+    let a = m.on_completion(
+        B,
+        Completion::Uploaded {
+            etag: "v2".into(),
+            size: 7,
+        },
+    );
+    assert!(matches!(only_job(&a), Job::MoveRows { .. }));
+    let a = m.on_completion(
+        B,
+        Completion::Replaced {
+            object: DOCUMENT,
+            etag: "v1".into(),
+        },
+    );
+    assert_eq!(
+        only_job(&a),
+        Job::RecordVersion {
+            object: B,
+            etag: "v2".into(),
+            size: 7,
+            ours: true,
+        }
+    );
+    let a = m.on_completion(B, Completion::Done);
+    assert_eq!(answers(&a), vec![(vec![RequestId(1)], Outcome::Ok)]);
+    assert!(a.contains(&Action::Refresh { object: A }));
+    assert!(!m.is_busy(A) && !m.is_busy(B));
+}
+
+/// Taking a document's name is writing it, so a read-only one refuses it — also
+/// an outdated offline copy, which is read-only for exactly this reason.
+#[test]
+fn a_rename_onto_a_read_only_document_is_refused() {
+    for materialised in [true, false] {
+        let mut m = Machine::new();
+        rename_onto_document(&mut m, 1, B, materialised);
+        let a = m.on_completion(
+            B,
+            Completion::Target {
+                node: NodeFacts {
+                    id: DOCUMENT,
+                    found: true,
+                    parent: A,
+                    writable: false,
+                    materialised: true,
+                    ..NodeFacts::default()
+                },
+                base: "v1".into(),
+            },
+        );
+        assert!(jobs(&a).is_empty());
+        assert_eq!(
+            answers(&a),
+            vec![(vec![RequestId(1)], Outcome::Failed(Failure::NotWritable))]
+        );
+    }
+}
+
+/// The document's own upload is still running when an uploaded temporary is
+/// renamed over it. Which version is being replaced is known only once that has
+/// landed, so the rename waits and then looks again.
+#[test]
+fn replacing_a_document_waits_for_its_upload() {
+    let mut m = Machine::new();
+    m.registry_mut().open(DOCUMENT, dirty_buffer("v1"));
+    publish_until_size(&mut m, DOCUMENT, true);
+    let a = m.on_completion(DOCUMENT, Completion::Size(1));
+    assert!(matches!(only_job(&a), Job::Upload { .. }));
+
+    rename_onto_document(&mut m, 1, B, true);
+    let a = m.on_completion(B, document("v1"));
+    assert!(a.is_empty(), "nothing may run beside the upload: {a:?}");
+
+    let _ = m.on_completion(
+        DOCUMENT,
+        Completion::Uploaded {
+            etag: "v2".into(),
+            size: 1,
+        },
+    ); // -> RecordVersion
+    let mut last = Vec::new();
+    while m.is_busy(DOCUMENT) {
+        last = m.on_completion(DOCUMENT, Completion::Done);
+    }
+    assert_eq!(
+        only_job(&last),
+        Job::ReadTarget {
+            parent: A,
+            name: "Notes.txt".into(),
+            by: B,
+        },
+        "the row is read again"
+    );
+    let a = m.on_completion(B, document("v2"));
+    assert!(matches!(
+        only_job(&a),
+        Job::ReplaceRemote { precondition: Precondition::Match(etag), .. } if etag == "v2"
+    ));
+}
+
+/// The other way round: the document's upload is tried again while the rename is
+/// sending its newer content. It waits, and goes on only if the rename fails.
+#[test]
+fn an_owed_upload_waits_for_a_rename_onto_its_file() {
+    let mut m = Machine::new();
+    m.registry_mut().open(DOCUMENT, dirty_buffer("v1"));
+    rename_onto_document(&mut m, 1, B, true);
+    let a = m.on_completion(B, document("v1"));
+    assert!(matches!(only_job(&a), Job::ReplaceRemote { .. }));
+
+    publish_until_size(&mut m, DOCUMENT, true);
+    let a = m.on_completion(DOCUMENT, Completion::Size(1));
+    assert!(a.is_empty(), "nothing may run beside the rename: {a:?}");
+
+    let a = m.on_completion(B, Completion::Failed(Failure::Io));
+    assert_eq!(jobs(&a), vec![Job::BufferSize { object: DOCUMENT }]);
+}
+
+/// Both files of a rename can have an edit that is not on the server yet, and
+/// rows that have learnt of newer versions since. What may be replaced, and what
+/// may be removed, are the versions the edits were made from.
+#[test]
+fn a_replacement_rests_on_what_the_edits_were_made_from() {
+    for (base, precondition) in [
+        ("v1", Precondition::Match("v1".into())),
+        // A new file of ours, whose name somebody else's file has met.
+        ("", Precondition::MustNotExist),
+    ] {
+        let mut m = Machine::new();
+        rename_onto_document(&mut m, 1, B, true);
+        m.registry_mut().open(B, dirty_buffer("temp-v1"));
+        m.registry_mut().open(DOCUMENT, dirty_buffer(base));
+        let a = m.on_completion(B, document("v2"));
+        assert_eq!(
+            only_job(&a),
+            Job::ReplaceRemote {
+                object: B,
+                target: DOCUMENT,
+                precondition,
+                edit_of: Some("temp-v1".into()),
+            }
+        );
+        // Theirs stays under the name, so the next save must not claim it.
+        m.on_completion(
+            B,
+            Completion::Resolved {
+                etag: "v2".into(),
+                size: 1,
+            },
+        );
+        assert_eq!(m.registry().facts(B).base_etag, base);
+    }
+}
+
+/// The document has a newer version than the save knew of when it began. It is
+/// asserted that nothing is there, so that nothing there is replaced, and what is
+/// found instead goes on record as somebody else's.
+#[test]
+fn a_replacement_asserts_no_version_it_cannot_have_seen() {
+    let mut m = Machine::new();
+    rename_onto_document(&mut m, 1, B, true);
+    let Completion::Target { node, .. } = document("v2") else {
+        unreachable!()
+    };
+    let base = String::new();
+    let a = m.on_completion(B, Completion::Target { node, base });
+    assert!(matches!(
+        only_job(&a),
+        Job::ReplaceRemote {
+            precondition: Precondition::MustNotExist,
+            ..
+        }
+    ));
+    let (etag, size) = ("v2".to_string(), 1);
+    m.on_completion(B, Completion::Resolved { etag, size });
+    let a = m.on_completion(
+        B,
+        Completion::Replaced {
+            object: DOCUMENT,
+            etag: String::new(),
+        },
+    );
+    assert!(matches!(
+        only_job(&a),
+        Job::RecordVersion { ours: false, .. }
+    ));
+}
+
+/// Two saves through local temporaries, the second during the first one's upload,
+/// for a document the server does not have yet. The second upload waits and then
+/// asserts what the first one landed as. Neither save waits for anything.
+#[test]
+fn a_second_save_rests_on_the_version_the_first_one_lands_as() {
+    let mut m = Machine::new();
+    // The first save already holds the name; its upload is running.
+    m.registry_mut().open(DOCUMENT, dirty_buffer(""));
+    publish_until_size(&mut m, DOCUMENT, false);
+    let _ = m.on_completion(DOCUMENT, Completion::Size(1));
+
+    // Two more saves take the name over, one after the other.
+    for (id, object, replaced) in [(1, B, DOCUMENT), (2, ObjectId(78), B)] {
+        m.registry_mut().open(object, dirty_buffer(""));
+        rename_onto_document(&mut m, id, object, false);
+        let _ = m.on_completion(
+            object,
+            Completion::Target {
+                node: NodeFacts {
+                    id: replaced,
+                    found: true,
+                    parent: A,
+                    writable: true,
+                    ..NodeFacts::default()
+                },
+                base: String::new(),
+            },
+        );
+        let a = m.on_completion(
+            object,
+            Completion::Replaced {
+                object: replaced,
+                etag: String::new(),
+            },
+        );
+        assert_eq!(answers(&a), vec![(vec![RequestId(id)], Outcome::Ok)]);
+        publish_until_size(&mut m, object, false);
+        let a = m.on_completion(object, Completion::Size(1));
+        assert!(a.is_empty(), "the upload has to wait its turn: {a:?}");
+    }
+
+    // The first upload lands. Its row is gone by then, so it ends early.
+    let _ = m.on_completion(
+        DOCUMENT,
+        Completion::Uploaded {
+            etag: "e1".into(),
+            size: 1,
+        },
+    );
+    let _ = m.on_completion(DOCUMENT, Completion::Done);
+    let a = m.on_completion(DOCUMENT, Completion::Failed(Failure::Io));
+    assert_eq!(only_job(&a), Job::BufferSize { object: B });
+
+    // Its version goes on record first, for an upload resumed after a restart.
+    let rebased = |object| Job::MarkPending {
+        object,
+        base_etag: "e1".into(),
+        mtime: None,
+    };
+    let a = m.on_completion(B, Completion::Size(1));
+    assert_eq!(only_job(&a), rebased(B));
+    // The second one has been replaced as well; it never gets to upload.
+    let a = m.on_completion(B, Completion::Done);
+    assert!(matches!(only_job(&a), Job::Upload { .. }));
+    let a = m.on_completion(B, Completion::Failed(Failure::Io));
+    let last = ObjectId(78);
+    assert_eq!(only_job(&a), Job::BufferSize { object: last });
+    let a = m.on_completion(last, Completion::Size(1));
+    assert_eq!(only_job(&a), rebased(last));
+    let a = m.on_completion(last, Completion::Done);
+    assert!(
+        matches!(
+            only_job(&a),
+            Job::Upload { precondition: Precondition::Match(e), .. } if e == "e1"
+        ),
+        "the third save replaces the first one's version"
     );
 }
 
@@ -721,8 +1101,6 @@ fn a_rename_waits_for_the_upload_of_the_file_it_renames() {
     let a = m.on_completion(child, Completion::Done);
     assert_eq!(only_job(&a), Job::ReadNode { object: child });
 
-    // The upload gave it a server identity, so this is a MOVE there as well as
-    // in the rows — the bytes end up under the new name.
     let a = m.on_completion(
         child,
         Completion::Node(NodeFacts {
@@ -732,6 +1110,23 @@ fn a_rename_waits_for_the_upload_of_the_file_it_renames() {
             materialised: true,
             ..NodeFacts::default()
         }),
+    );
+    assert_eq!(
+        only_job(&a),
+        Job::ReadTarget {
+            parent,
+            name: "n2".into(),
+            by: child,
+        }
+    );
+    // The upload gave it a server identity, so this is a MOVE there as well as
+    // in the rows — the bytes end up under the new name.
+    let a = m.on_completion(
+        child,
+        Completion::Target {
+            node: NodeFacts::default(),
+            base: String::new(),
+        },
     );
     assert_eq!(
         only_job(&a),

@@ -70,4 +70,20 @@ fn a_gnome_atomic_save_reaches_the_server() {
         content,
         "the mount serves what was saved"
     );
+
+    // 5. The same through a temporary whose name nothing marks as one (Qt's
+    //    `QSaveFile`): it is uploaded on close, so the rename lands on the server
+    //    too — as new content of the document, with the temporary gone.
+    let temp = m.mnt.join("Notes.txt.AbCdEf");
+    let content = b"saved by another editor, and longer\n";
+    std::fs::write(&temp, content).expect("write the uploaded temporary");
+    std::fs::rename(&temp, &target).expect("rename it onto the document");
+    assert_eq!(std::fs::read(&on_server).unwrap(), content);
+    assert!(!m.fixture.join("Notes.txt.AbCdEf").exists());
+    assert!(!temp.exists(), "the temporary is gone from the mount");
+    assert_eq!(
+        std::fs::read(&target).expect("read the saved file back"),
+        content,
+        "the mount serves what was saved"
+    );
 }

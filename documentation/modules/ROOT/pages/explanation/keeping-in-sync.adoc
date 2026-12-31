@@ -172,7 +172,24 @@ for the churn a live filesystem otherwise generates:
   machinery (a local node, its buffer *is* the file) and, like the reference
   client's exclude list, keep the server free of throwaway churn. An ignored temp
   renamed onto a real name is *promoted*: its buffer uploads under the new name —
-  exactly the atomic-save pattern of office suites.
+  exactly the atomic-save pattern of office suites. That upload asserts the
+  version of the document it replaces, like any other edit of it.
+* *A rename never replaces a server file by moving.* A server-side `MOVE` onto an
+  existing file deletes it first — whatever version it holds by then, and with it
+  its file id, shares and version history. So a temporary that already reached the
+  server (`QSaveFile`'s `name.XXXXXX`, `sed -i`) updates the document through a
+  conditional upload, with the usual conflict handling, and is deleted there only
+  once its content is safe — and only at the version that was copied. The rename
+  takes as long as that upload, and the folder waits with it: other names in it
+  are not looked up until it is done. A rename to a free name is a `MOVE` with
+  `Overwrite: F`; if something we did not know of turns out to be there, the
+  rename fails with `EEXIST`.
+* *What a save may replace is settled when it starts.* The version a listing
+  brings after the temporary file was created is news to the program that writes
+  it, so replacing it is a conflict: the listing that follows the temporary's own
+  upload is enough to bring one. After five minutes it is no news any more. A version
+  listed before the temporary was created counts as known, whether or not the
+  program had read it.
 
 A failed upload keeps the buffer for a later retry (never silent data loss); a
 permanent failure (permissions, conflict, quota) parks the upload in the `error`

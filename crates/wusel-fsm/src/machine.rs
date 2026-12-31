@@ -14,7 +14,10 @@ use std::collections::{HashMap, VecDeque};
 use crate::collision::{collision, Collision};
 use crate::registry::{Buffer, Registry};
 use crate::script::{advance, start, Flow, Next, Step};
-use crate::{Completion, Failure, Intent, Job, ObjectId, Request, RequestId};
+use crate::{
+    Completion, Failure, Intent, Job, NodeFacts, ObjectId, Precondition, Request, RequestId,
+    UNKNOWN_VERSION,
+};
 
 /// How a flow ended, for everyone who was waiting on it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,6 +155,10 @@ struct Busy {
     /// The step currently handed out, kept so its completion can be turned into
     /// the right bookkeeping (a created buffer, a discarded one).
     outstanding: Option<Job>,
+    /// The outstanding job is not running: it is held back until the upload or the
+    /// rename of this other object has ended, and is then handed out (again). See
+    /// [`Machine::upload_to_await`].
+    awaiting: Option<ObjectId>,
     /// FIFO. This is where `write` → `flush` ordering lives.
     queue: VecDeque<Request>,
 }
@@ -175,6 +182,15 @@ pub struct Machine {
     /// there could start work on the very object being settled. Drained at the
     /// end of each entry point, when every object's bookkeeping is whole again.
     releases: Vec<ObjectId>,
+    /// `replaced → by`: files that took over the name of one whose upload was
+    /// still running. Two objects, but one document on the server, so their
+    /// uploads have to run one after the other, and the later one rests on the
+    /// version the earlier one lands as. An entry lives until that earlier upload
+    /// ends. (A replaced file has lost its row, so nothing replaces it twice.)
+    successors: HashMap<ObjectId, ObjectId>,
+    /// Objects whose upload or rename ended during this entry point, for whoever
+    /// awaits it. Collected and drained like `releases`, for the same reason.
+    uploads_ended: Vec<ObjectId>,
 }
 
 impl Default for Machine {
@@ -192,6 +208,8 @@ impl Machine {
             registry: Registry::new(),
             async_upload: true,
             releases: Vec::new(),
+            successors: HashMap::new(),
+            uploads_ended: Vec::new(),
         }
     }
 
@@ -246,7 +264,7 @@ impl Machine {
                 // `Step` is all unit variants, so `Debug` is the bare variant
                 // name — a stable, name-free label.
                 step: format!("{:?}", busy.flow.step),
-                outstanding: busy.outstanding.is_some(),
+                outstanding: busy.outstanding.is_some() && busy.awaiting.is_none(),
                 waiters: busy.flow.waiters.len(),
                 queued: busy.queue.len(),
                 abort: busy.flow.abort,
@@ -392,26 +410,130 @@ impl Machine {
             return Vec::new();
         };
         let Busy {
-            flow,
+            mut flow,
             outstanding,
+            awaiting: _,
             queue,
         } = busy;
+
+        // A step whose decision depends on another object's running upload waits
+        // for it: put everything back and run the step again afterwards.
+        if let Some(other) = self.upload_to_await(&flow, &completion) {
+            self.busy.insert(
+                object,
+                Busy {
+                    flow,
+                    outstanding,
+                    awaiting: Some(other),
+                    queue,
+                },
+            );
+            return Vec::new();
+        }
 
         // Record what the finished step changed about the buffer *before*
         // deciding what comes next, so the decision sees the world as it is.
         if let Some(job) = outstanding {
-            self.apply_to_registry(
-                &job,
-                &flow.intent,
-                &completion,
-                &flow.carry.node.etag,
-                flow.carry.node.ignored,
-            );
+            self.apply_to_registry(&job, &flow.intent, &completion, &flow.carry.node);
         }
 
+        let replaced = match &completion {
+            Completion::Replaced { object, .. } => Some(*object),
+            _ => None,
+        };
+        if let Completion::Target { node, base } = &completion {
+            flow.carry.target_base = self.replaced_version(node.id, base);
+        }
         let facts = self.registry.facts(object);
         let (flow, next) = advance(flow, completion, &facts);
-        self.settle(object, flow, next, queue)
+        let mut actions = Vec::new();
+        if let Some(replaced) = replaced {
+            // Its row is gone, so nothing will ask for its buffer again. A publish
+            // is what lets go of the buffer of a file that is gone — behind an
+            // upload still reading it, where there is one. Ahead of the answer:
+            // the next file created may be given the same number.
+            actions.push(Action::Schedule {
+                object: replaced,
+                intent: Intent::Publish,
+            });
+        }
+        actions.extend(self.settle(object, flow, next, queue));
+        actions
+    }
+
+    /// Whose upload, or rename, has to end before `flow` may act on `completion`,
+    /// if any.
+    ///
+    /// One document on the server can be two objects here for a while: the file
+    /// that held the name, still uploading, and the one a rename just put in its
+    /// place — two quick saves in an editor are exactly that. The version either
+    /// may assert is settled only when the running upload has landed.
+    ///
+    /// And the other way round: a rename is sending the newer save while an owed
+    /// upload of the older one is due again, which would take the name first or
+    /// end up beside it as a conflict. A rename that has got that far waits for
+    /// nobody, so the two cannot wait for each other.
+    fn upload_to_await(&self, flow: &Flow, completion: &Completion) -> Option<ObjectId> {
+        if flow.abort {
+            return None;
+        }
+        if let (Step::PubSize, Completion::Size(_)) = (flow.step, completion) {
+            let replacing = |busy: &Busy| {
+                matches!(&busy.outstanding,
+                    Some(Job::ReplaceRemote { target, .. }) if *target == flow.object)
+            };
+            if let Some((by, _)) = self.busy.iter().find(|(_, busy)| replacing(busy)) {
+                return Some(*by);
+            }
+        }
+        let other = match (flow.step, completion) {
+            // About to upload, under a name it took over. The save itself is
+            // committed and answered already, so this holds up nobody.
+            (Step::PubSize, Completion::Size(_)) => self
+                .successors
+                .iter()
+                .find(|(_, by)| **by == flow.object)
+                .map(|(replaced, _)| *replaced)?,
+            // About to update a document on the server.
+            (Step::RelTarget, Completion::Target { node: target, .. })
+                if flow.carry.node.materialised && target.found && target.id != flow.object =>
+            {
+                target.id
+            }
+            _ => return None,
+        };
+        self.is_uploading(other).then_some(other)
+    }
+
+    fn is_uploading(&self, object: ObjectId) -> bool {
+        self.busy
+            .get(&object)
+            .is_some_and(|b| matches!(b.flow.intent, Intent::Publish))
+    }
+
+    /// The version a file taking the place of `object` replaces, where the state
+    /// says `etag`.
+    ///
+    /// An edit still open there knows better than the state, which may since have
+    /// learnt of a newer version. That includes an edit made from no version at
+    /// all: a new file of ours, whose name somebody else's file has met.
+    fn replaced_version(&self, object: ObjectId, etag: &str) -> String {
+        let open = self.registry.facts(object);
+        if open.buffer_open {
+            open.base_etag
+        } else {
+            etag.to_string()
+        }
+    }
+
+    /// Whoever took over `object`'s name — directly or through another file that
+    /// did — now replaces the version `etag`.
+    fn rebase_successors(&mut self, object: ObjectId, etag: &str) {
+        let mut replaced = object;
+        while let Some(by) = self.successors.get(&replaced).copied() {
+            self.registry.set_base_etag(by, etag);
+            replaced = by;
+        }
     }
 
     /// Start a request on an idle object.
@@ -488,6 +610,7 @@ impl Machine {
                         Busy {
                             flow,
                             outstanding: Some(job),
+                            awaiting: None,
                             queue,
                         },
                     );
@@ -518,6 +641,7 @@ impl Machine {
                         Busy {
                             flow,
                             outstanding: Some(job),
+                            awaiting: None,
                             queue,
                         },
                     );
@@ -536,6 +660,7 @@ impl Machine {
                         Busy {
                             flow,
                             outstanding: None,
+                            awaiting: None,
                             queue,
                         },
                     );
@@ -582,14 +707,29 @@ impl Machine {
                     // because a failed upload must not fail the rename: the
                     // local rename is already committed, and reporting failure
                     // would tell the kernel it never happened.
+                    //
+                    // And for an edit that has just landed in place of a file on
+                    // the server, a publish is what lets go of its buffer.
                     if matches!(flow.intent, Intent::Relocate { .. })
-                        && !flow.carry.node.materialised
+                        && (!flow.carry.node.materialised || flow.carry.landed)
                         && flow.carry.node.id != ObjectId::default()
                     {
                         actions.push(Action::Schedule {
                             object: flow.carry.node.id,
                             intent: Intent::Publish,
                         });
+                    }
+                    // The server's listing of the directory has changed under a
+                    // name we already knew: a document was updated, possibly with
+                    // a conflicted copy beside it, or something unknown was in the
+                    // way. Show it, now that the directory is free to be listed.
+                    if let Intent::Relocate { to_parent, .. } = &flow.intent {
+                        if flow.carry.replaced || next == Next::Fail(Failure::Exists) {
+                            actions.push(Action::Refresh { object: *to_parent });
+                        }
+                    }
+                    if matches!(flow.intent, Intent::Publish | Intent::Relocate { .. }) {
+                        self.uploads_ended.push(object);
                     }
                     // A hand-over ending — however it ended — releases the
                     // directory parked on it.
@@ -617,13 +757,40 @@ impl Machine {
         }
     }
 
-    /// Release every parent whose hand-over ended during this entry point.
+    /// Release every parent whose hand-over ended during this entry point, and
+    /// every step that awaited an upload which did.
     ///
     /// A loop, not a single pass: releasing a parent starts whatever queued
     /// behind it, and that may itself end a hand-over.
     fn release_ended(&mut self, actions: &mut Vec<Action>) {
-        while let Some(parent) = self.releases.pop() {
-            actions.extend(self.release_parked(parent));
+        loop {
+            if let Some(parent) = self.releases.pop() {
+                actions.extend(self.release_parked(parent));
+            } else if let Some(object) = self.uploads_ended.pop() {
+                self.resume_after_upload(object, actions);
+            } else {
+                return;
+            }
+        }
+    }
+
+    /// Hand out the jobs that were held back until `object`'s upload or rename
+    /// ended.
+    fn resume_after_upload(&mut self, object: ObjectId, actions: &mut Vec<Action>) {
+        if self.is_uploading(object) {
+            return; // another one was queued behind it; its end comes here too
+        }
+        self.successors.remove(&object);
+        for (waiting, busy) in &mut self.busy {
+            if busy.awaiting == Some(object) {
+                busy.awaiting = None;
+                if let Some(job) = &busy.outstanding {
+                    actions.push(Action::Dispatch {
+                        object: *waiting,
+                        job: job.clone(),
+                    });
+                }
+            }
         }
     }
 
@@ -656,8 +823,7 @@ impl Machine {
         job: &Job,
         intent: &Intent,
         completion: &Completion,
-        base_etag: &str,
-        ignored: bool,
+        node: &NodeFacts,
     ) {
         if matches!(completion, Completion::Failed(_)) {
             return; // a step that failed changed nothing
@@ -666,8 +832,12 @@ impl Machine {
             Job::CreateBuffer { object } | Job::HydrateBuffer { object } => {
                 // The version the buffer is based on — what a later upload
                 // asserts, and what tells a conflict from an ordinary save.
-                let mut buffer = Buffer::new(base_etag.to_string());
-                buffer.ignored = ignored;
+                let mut buffer = Buffer::new(if node.materialised {
+                    on_server(&node.etag).to_string()
+                } else {
+                    String::new()
+                });
+                buffer.ignored = node.ignored;
                 // A newly created object is a pending change even with no bytes
                 // yet, so `touch` alone still publishes it.
                 buffer.dirty = matches!(intent, Intent::Materialise { .. });
@@ -689,8 +859,58 @@ impl Machine {
             // version now. If a later step fails and the buffer is kept, the
             // next upload is based on it — not on the empty "never there" a new
             // file started from, which would collide with our own file.
+            //
+            // Not after a rename onto a server file: `ReplaceRemote` below has
+            // settled the base there, and the row's version may be somebody else's.
+            Job::RecordVersion { .. } if matches!(intent, Intent::Relocate { .. }) => {}
             Job::RecordVersion { object, etag, .. } => {
-                self.registry.set_base_etag(*object, etag);
+                self.registry.set_base_etag(*object, on_server(etag));
+                self.rebase_successors(*object, on_server(etag));
+            }
+            // The object is about to be the target. The next upload of its edit
+            // rests on our bytes having landed there — or, after a conflict, still
+            // on the version that was replaced in vain: claiming the one the server
+            // holds now would overwrite it with an edit that never saw it.
+            Job::ReplaceRemote {
+                object,
+                precondition,
+                edit_of: Some(_),
+                ..
+            } => {
+                let base = match (completion, precondition) {
+                    (Completion::Uploaded { etag, .. }, _) => on_server(etag),
+                    (_, Precondition::Match(etag)) => etag,
+                    _ => "",
+                };
+                self.registry.set_base_etag(*object, base);
+                if matches!(completion, Completion::Uploaded { .. }) {
+                    self.registry.mark_clean(*object);
+                }
+            }
+            // A buffer without an edit is a copy of what this file held before; the
+            // worker has removed it.
+            Job::ReplaceRemote {
+                object,
+                edit_of: None,
+                ..
+            } => {
+                self.registry.close(*object);
+            }
+            // A local file took over a document's name. Its upload replaces that
+            // document, so it rests on the version the document was at — or it
+            // would overwrite any other version just as readily.
+            Job::MoveRows { object, .. } if !node.materialised => {
+                if let Completion::Replaced {
+                    object: replaced,
+                    etag,
+                } = completion
+                {
+                    let base = self.replaced_version(*replaced, etag);
+                    self.registry.set_base_etag(*object, &base);
+                    if self.is_uploading(*replaced) {
+                        self.successors.insert(*replaced, *object);
+                    }
+                }
             }
             Job::ReadNode { .. }
             | Job::ReadChildren { .. }
@@ -716,7 +936,18 @@ impl Machine {
             // The executable bit is state only: it travels with no upload.
             | Job::RecordExec { .. }
             | Job::ReadChild { .. }
+            | Job::ReadTarget { .. }
             | Job::ReadState { .. } => {}
         }
+    }
+}
+
+/// The base of an edit of a file that is on the server at version `etag`, which
+/// the server may not have named.
+fn on_server(etag: &str) -> &str {
+    if etag.is_empty() {
+        UNKNOWN_VERSION
+    } else {
+        etag
     }
 }

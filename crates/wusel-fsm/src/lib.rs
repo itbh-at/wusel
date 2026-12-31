@@ -62,6 +62,13 @@ impl Default for ObjectId {
     }
 }
 
+/// The base of an edit of a file that is on the server at a version nobody here
+/// knows, because the server never named it. Not the same as an empty base, which
+/// says that the file was created here: that one must not find anything under its
+/// name, while this one can only go out unconditionally. Spelled like the
+/// `If-Match` value for "any version"; no ETag looks like it.
+pub const UNKNOWN_VERSION: &str = "*";
+
 /// One caller waiting for an answer.
 ///
 /// The machine never holds a reply object — that is a frontend type, and
@@ -245,6 +252,13 @@ pub enum Job {
     ReadChildren { object: ObjectId },
     /// Resolve one child by name.
     ReadChild { parent: ObjectId, name: String },
+    /// Look at what holds the name that `by` is being renamed to. Answered with
+    /// [`Completion::Target`].
+    ReadTarget {
+        parent: ObjectId,
+        name: String,
+        by: ObjectId,
+    },
     /// Work out the object's emblem state. `buffered` is what the machine
     /// already knows and the worker must not go looking for — an unsaved edit
     /// outranks everything the disk could say.
@@ -302,6 +316,8 @@ pub enum Job {
         object: ObjectId,
         etag: String,
         size: u64,
+        /// It is what we uploaded, not what somebody else did.
+        ours: bool,
     },
     /// Copy the buffer into the read cache, so the next read stays local.
     StoreBlob { object: ObjectId },
@@ -356,11 +372,30 @@ pub enum Job {
     CreateRemoteDir { parent: ObjectId, name: String },
     /// Delete an object on the server.
     DeleteRemote { object: ObjectId },
-    /// Move an object on the server.
+    /// Move an object on the server to a name that has to be free there. The one
+    /// thing it may replace is a directory that turns out to be empty.
     MoveRemote {
         object: ObjectId,
         to_parent: ObjectId,
         to_name: String,
+    },
+    /// Give the server file `target` the content of `object`, as an update under
+    /// `precondition`, then remove `object` from the server. This is what a
+    /// rename over an existing file is there: a `MOVE` would delete the target —
+    /// with its id, shares and versions — and replace whatever version it holds by
+    /// then. A target that has moved on is resolved like any other conflict.
+    /// Answered with the version the target ends up at, as [`Completion::Uploaded`]
+    /// or, after a conflict, [`Completion::Resolved`].
+    ReplaceRemote {
+        object: ObjectId,
+        target: ObjectId,
+        precondition: Precondition,
+        /// `object` has an edit that is not on the server yet, made from this
+        /// version: the edit is the content, and only that
+        /// version is covered by it. Any other the server holds by now has been
+        /// copied nowhere and has to stay. `None`: the content is what the server
+        /// has.
+        edit_of: Option<String>,
     },
     /// Remove an object's rows, its pins and its eviction markers.
     RemoveRows { object: ObjectId },
@@ -382,6 +417,7 @@ impl Job {
             Job::ReadNode { .. }
             | Job::ReadChildren { .. }
             | Job::ReadChild { .. }
+            | Job::ReadTarget { .. }
             | Job::ReadState { .. } => Executor::DbRead,
             Job::RecordVersion { .. }
             | Job::InsertNode { .. }
@@ -399,7 +435,8 @@ impl Job {
             | Job::ResolveConflict { .. }
             | Job::CreateRemoteDir { .. }
             | Job::DeleteRemote { .. }
-            | Job::MoveRemote { .. } => Executor::Net,
+            | Job::MoveRemote { .. }
+            | Job::ReplaceRemote { .. } => Executor::Net,
             Job::HydrateBuffer { .. } | Job::HydrateCache { .. } => Executor::Net,
             Job::ReadBuffer { .. }
             | Job::ReadBlob { .. }
@@ -431,6 +468,7 @@ impl Job {
             | Job::ListRemote { .. }
             | Job::BufferSize { .. }
             | Job::ReadChild { .. }
+            | Job::ReadTarget { .. }
             | Job::ReadState { .. } => true,
             // A hydration is the one streamed step where dropping the future
             // genuinely stops the transfer, which is what makes cancelling a
@@ -447,6 +485,7 @@ impl Job {
             | Job::CreateRemoteDir { .. }
             | Job::DeleteRemote { .. }
             | Job::MoveRemote { .. }
+            | Job::ReplaceRemote { .. }
             | Job::RemoveRows { .. }
             | Job::MoveRows { .. }
             | Job::MarkPending { .. }
@@ -479,6 +518,11 @@ pub enum Precondition {
 pub enum Completion {
     /// A node row and everything the next decision needs.
     Node(NodeFacts),
+    /// What holds the name a rename goes to, if anything does, and the version of
+    /// it that may be replaced, as the base of an edit: empty if none may — it is
+    /// not on the server, or what is there has arrived behind the back of whoever
+    /// wrote the replacement.
+    Target { node: NodeFacts, base: String },
     /// Bytes were produced and the waiting requests have been answered by the
     /// worker that produced them.
     Bytes,
@@ -492,6 +536,13 @@ pub enum Completion {
     Uploaded { etag: String, size: u64 },
     /// The server refused the precondition: somebody else changed the object.
     Rejected,
+    /// Our bytes are safe on the server, but the file they were meant for had moved
+    /// on: they were merged into it or put beside it. `etag` and `size` are what
+    /// that file holds now — which is not what a buffer still open here holds.
+    Resolved { etag: String, size: u64 },
+    /// Rows were moved onto a name `object` held until now. `etag` is the version
+    /// of it that may be replaced, as in [`Completion::Target`].
+    Replaced { object: ObjectId, etag: String },
     /// A step with nothing to report finished.
     Done,
     /// A step failed.
@@ -566,6 +617,9 @@ pub enum Failure {
     WrongKind,
     /// The server does not permit writing here.
     NotWritable,
+    /// The name is taken on the server — by something we did not know of, or by a
+    /// directory that is not empty — and may not be replaced.
+    Exists,
     /// The request itself made no sense (a negative offset, a non-UTF-8 name).
     Invalid,
     /// Storage or transport failed.

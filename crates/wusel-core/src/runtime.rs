@@ -1668,6 +1668,7 @@ fn job_name(job: &Job) -> &'static str {
     match job {
         Job::ReadNode { .. } => "read-node",
         Job::ReadChild { .. } => "read-child",
+        Job::ReadTarget { .. } => "read-target",
         Job::ReadChildren { .. } => "read-children",
         Job::ReadState { .. } => "read-state",
         Job::RecordVersion { .. } => "record-version",
@@ -1683,6 +1684,7 @@ fn job_name(job: &Job) -> &'static str {
         Job::CreateRemoteDir { .. } => "create-remote-dir",
         Job::DeleteRemote { .. } => "delete-remote",
         Job::MoveRemote { .. } => "move-remote",
+        Job::ReplaceRemote { .. } => "replace-remote",
         Job::HydrateBuffer { .. } => "hydrate-buffer",
         Job::HydrateCache { .. } => "hydrate-cache",
         Job::ReadBuffer { .. } => "read-buffer",
@@ -1698,6 +1700,56 @@ fn job_name(job: &Job) -> &'static str {
         Job::SetUploadError { .. } => "set-upload-error",
         Job::SetUploadLocked { .. } => "set-upload-locked",
     }
+}
+
+impl From<&wusel_fsm::Precondition> for crate::webdav::Precondition {
+    fn from(precondition: &wusel_fsm::Precondition) -> Self {
+        match precondition {
+            wusel_fsm::Precondition::MustNotExist => Self::MustNotExist,
+            wusel_fsm::Precondition::Match(etag) => Self::Match(etag.clone()),
+            wusel_fsm::Precondition::Unconditional => Self::Unconditional,
+        }
+    }
+}
+
+/// Upload the file `local` to `remote`, in chunks when it is large.
+fn send_file(
+    ctx: &WriteContext,
+    remote: &str,
+    local: &std::path::Path,
+    size: u64,
+    pre: &crate::webdav::Precondition,
+    mtime: Option<i64>,
+) -> crate::Result<crate::webdav::PutResult> {
+    if size > crate::webdav::CHUNK_SIZE {
+        ctx.rt
+            .block_on(ctx.dav.put_chunked(remote, local, size, pre, mtime))
+    } else {
+        let bytes = std::fs::read(local)?;
+        ctx.rt
+            .block_on(ctx.dav.put_conditional(remote, bytes, pre, mtime))
+    }
+}
+
+/// [`send_file`] to a name that held the version `pre` asserts. If the file was
+/// deleted there meanwhile, saving it here brings it back: there is no version to
+/// keep the content apart from, so that is no conflict.
+fn send_over(
+    ctx: &WriteContext,
+    remote: &str,
+    local: &std::path::Path,
+    size: u64,
+    pre: &crate::webdav::Precondition,
+    mtime: Option<i64>,
+) -> crate::Result<crate::webdav::PutResult> {
+    use crate::webdav::{Precondition, PutResult};
+    let sent = send_file(ctx, remote, local, size, pre, mtime)?;
+    if matches!(sent, PutResult::Conflict)
+        && ctx.rt.block_on(ctx.dav.remote_meta(remote))?.is_none()
+    {
+        return send_file(ctx, remote, local, size, &Precondition::MustNotExist, mtime);
+    }
+    Ok(sent)
 }
 
 /// What a worker can do.
@@ -1821,6 +1873,27 @@ impl Worker {
                 Ok(None) => (Completion::Node(NodeFacts::default()), Payload::None),
                 Err(e) => failed(job, &e),
             },
+            Job::ReadTarget { parent, name, by } => {
+                let found = self.db.child_by_name(parent.0, name).and_then(|node| {
+                    let Some(node) = node else { return Ok(None) };
+                    let base = self.db.replaceable_version(node.inode, by.0)?;
+                    Ok(Some((node, base)))
+                });
+                match found {
+                    Ok(Some((node, base))) => {
+                        let node = self.facts_for(&self.served(node));
+                        (Completion::Target { node, base }, Payload::None)
+                    }
+                    Ok(None) => (
+                        Completion::Target {
+                            node: NodeFacts::default(),
+                            base: String::new(),
+                        },
+                        Payload::None,
+                    ),
+                    Err(e) => failed(job, &e),
+                }
+            }
             Job::ReadState { object, buffered } => match self.read_state(*object, *buffered) {
                 Ok((state, folder, group_root)) => (
                     Completion::StateKnown,
@@ -1848,8 +1921,18 @@ impl Worker {
                 Ok(rows) => (Completion::Listed, Payload::Entries(rows)),
                 Err(e) => failed(job, &e),
             },
-            Job::RecordVersion { object, etag, size } => {
-                match self.db.set_etag_size(object.0, etag, *size) {
+            Job::RecordVersion {
+                object,
+                etag,
+                size,
+                ours,
+            } => {
+                let recorded = if *ours {
+                    self.db.set_etag_size(object.0, etag, *size)
+                } else {
+                    self.db.set_foreign_etag_size(object.0, etag, *size)
+                };
+                match recorded {
                     Ok(()) => (Completion::Done, Payload::None),
                     Err(e) => failed(job, &e),
                 }
@@ -1993,7 +2076,7 @@ impl Worker {
                 to_parent,
                 to_name,
             } => match self.db.move_subtree(object.0, to_parent.0, to_name) {
-                Ok((from, to)) => {
+                Ok(crate::state::Moved { from, to, replaced }) => {
                     // The rows moved; the promise has to follow them. Not
                     // inside the transaction, because the pins are not in this
                     // database any more — so a failure here leaves the rename
@@ -2003,15 +2086,14 @@ impl Worker {
                         tracing::error!(%e, %from, %to,
                             "renamed, but the pin did not follow — re-pin the new path");
                     }
-                    // An upload still owed for this file — one that failed and
-                    // waits for its retry — follows the name as well, so
-                    // `wusel status` shows it under the name it has now. The
-                    // retry itself reads the live row, so this is the record
-                    // only; a failure here is not worth failing the rename for.
-                    if let Err(e) = self.db.move_pending_upload(*object, &to) {
-                        tracing::debug!(%e, %to, "renamed, but the pending-upload record kept its old path");
-                    }
-                    (Completion::Done, Payload::None)
+                    let completion = match replaced {
+                        Some((old, etag)) => Completion::Replaced {
+                            object: ObjectId(old),
+                            etag,
+                        },
+                        None => Completion::Done,
+                    };
+                    (completion, Payload::None)
                 }
                 Err(e) => failed(job, &e),
             },
@@ -2132,6 +2214,19 @@ impl Worker {
                 to_name,
             } => match self.move_remote(*object, *to_parent, to_name) {
                 Ok(()) => (Completion::Done, Payload::None),
+                Err(crate::Error::Exists) => (Completion::Failed(Failure::Exists), Payload::None),
+                Err(e) => failed(job, &e),
+            },
+            Job::ReplaceRemote {
+                object,
+                target,
+                precondition,
+                edit_of,
+            } => match self.replace_remote(*object, *target, precondition, edit_of.as_deref()) {
+                Ok(completion) => (completion, Payload::None),
+                Err(crate::Error::Denied) => {
+                    (Completion::Failed(Failure::NotWritable), Payload::None)
+                }
                 Err(e) => failed(job, &e),
             },
         }
@@ -2193,7 +2288,14 @@ impl Worker {
     /// it — silently, with no conflict raised. Refusing the write is not
     /// caution, it is the only honest answer until an edit can be based on the
     /// copy the user actually read.
-    fn present(&self, mut node: NodeRow) -> (Completion, Payload) {
+    fn present(&self, node: NodeRow) -> (Completion, Payload) {
+        let node = self.served(node);
+        let facts = self.facts_for(&node);
+        (Completion::Node(facts), Payload::Node(Box::new(node)))
+    }
+
+    /// The row as we serve it: see [`Self::present`].
+    fn served(&self, mut node: NodeRow) -> NodeRow {
         if self.stale_copy_ok(&node) {
             node.permissions = withdraw_write(&node.permissions);
         }
@@ -2211,8 +2313,7 @@ impl Worker {
                 node.size = meta.len();
             }
         }
-        let facts = self.facts_for(&node);
-        (Completion::Node(facts), Payload::Node(Box::new(node)))
+        node
     }
 
     fn facts_for(&self, node: &NodeRow) -> NodeFacts {
@@ -2554,31 +2655,13 @@ impl Worker {
                 &"no write context, or the row is gone — nothing to upload against",
             );
         };
-        let pre = match precondition {
-            wusel_fsm::Precondition::MustNotExist => crate::webdav::Precondition::MustNotExist,
-            wusel_fsm::Precondition::Match(etag) => {
-                crate::webdav::Precondition::Match(etag.clone())
-            }
-            wusel_fsm::Precondition::Unconditional => crate::webdav::Precondition::Unconditional,
-        };
+        let pre = crate::webdav::Precondition::from(precondition);
         // The desktop indicator belongs around the upload, not around the
         // flow: this is the one step that can stand for minutes, and it is what
         // a user watching the tray is actually waiting on.
         write.desktop.set_status(crate::desktop::Status::Syncing);
         let path = self.buffer_path(object);
-        let sent = if size > crate::webdav::CHUNK_SIZE {
-            write
-                .rt
-                .block_on(write.dav.put_chunked(&node.path, &path, size, &pre, mtime))
-        } else {
-            match std::fs::read(&path) {
-                Ok(bytes) => write
-                    .rt
-                    .block_on(write.dav.put_conditional(&node.path, bytes, &pre, mtime)),
-                Err(e) => Err(e.into()),
-            }
-        };
-        match sent {
+        match send_over(write, &node.path, &path, size, &pre, mtime) {
             Ok(crate::webdav::PutResult::Uploaded(etag)) => {
                 write.desktop.set_status(crate::desktop::Status::Idle);
                 (
@@ -2708,7 +2791,14 @@ impl Worker {
         Ok(())
     }
 
-    /// Move an object on the server, overwrite allowed.
+    /// Move an object on the server to a name that has to be free there.
+    ///
+    /// The exception is `rename(2)`'s own: a directory may take the place of an
+    /// empty one. The kernel leaves that check to us, and only the server knows
+    /// the answer — our listing may be old, and overwriting would delete whatever
+    /// has arrived in the directory since. There is no header that would make the
+    /// `MOVE` itself depend on it, so it is asked right before. What it cannot
+    /// answer for are the files that never got there, which count just as much.
     fn move_remote(
         &mut self,
         object: ObjectId,
@@ -2723,11 +2813,198 @@ impl Worker {
             return Err(crate::Error::NotFound);
         };
         let dst = child_path(&parent.path, to_name);
-        ctx.rt
-            .block_on(ctx.dav.move_(&node.path, &dst, node.is_dir))?;
+        let there = self.db.child_by_name(to_parent.0, to_name)?;
+        let onto_dir = match there {
+            Some(there) if node.is_dir && there.is_dir && there.inode != node.inode => {
+                if self.holds_unsent(there.inode)? {
+                    return Err(crate::Error::Exists);
+                }
+                true
+            }
+            _ => false,
+        };
+        let onto_empty_dir = onto_dir
+            && match ctx.rt.block_on(ctx.dav.propfind_dir(&dst)) {
+                Ok(children) if children.is_empty() => true,
+                Ok(_) => return Err(crate::Error::Exists),
+                // Gone in the meantime, so the name is free after all.
+                Err(crate::Error::HttpStatus { status: 404, .. }) => false,
+                Err(e) => return Err(e),
+            };
+        ctx.rt.block_on(async {
+            if onto_empty_dir {
+                ctx.dav.move_replacing(&node.path, &dst, true).await
+            } else {
+                ctx.dav.move_(&node.path, &dst, node.is_dir).await
+            }
+        })?;
         ctx.write_epoch
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         Ok(())
+    }
+
+    /// Whether anything below the directory `inode` exists only here: a file that
+    /// was never uploaded, or an edit of one that is.
+    fn holds_unsent(&self, inode: u64) -> crate::Result<bool> {
+        let mut dirs = vec![inode];
+        while let Some(dir) = dirs.pop() {
+            for child in self.db.children_of(dir)? {
+                if child.is_dir {
+                    dirs.push(child.inode);
+                } else if (child.file_id.is_none() && child.etag.is_empty())
+                    || self.buffer_path(ObjectId(child.inode)).exists()
+                {
+                    return Ok(true);
+                }
+            }
+        }
+        Ok(false)
+    }
+
+    /// Give `target` the content of `object` and remove `object` from the server
+    /// (see [`Job::ReplaceRemote`]). Answers with the version `target` is at
+    /// afterwards, and whether that is ours.
+    ///
+    /// The order is the point. Until our bytes are known to be on the server in
+    /// their new place, the source is not touched, and any failure leaves
+    /// everything as it was and fails the rename. Once they are, nothing may fail
+    /// it any more: a source that could not be removed is a leftover file, not a
+    /// loss.
+    fn replace_remote(
+        &mut self,
+        object: ObjectId,
+        target: ObjectId,
+        precondition: &wusel_fsm::Precondition,
+        edit_of: Option<&str>,
+    ) -> crate::Result<Completion> {
+        let ctx = self.write_ctx()?;
+        let (Some(source), Some(target)) = (
+            self.db.node_by_inode(object.0)?,
+            self.db.node_by_inode(target.0)?,
+        ) else {
+            return Err(crate::Error::NotFound);
+        };
+        // Refused before anything has happened, as the rows would refuse it after.
+        if crate::provider::is_trash_path(&target.path) {
+            return Err(crate::Error::Denied);
+        }
+        // An edit not uploaded yet is the newest there is; otherwise what the
+        // server (or the cache) has. A buffer file alone does not make an edit, but
+        // one that is on record as owed does, even if nobody has reopened it since
+        // the last start.
+        let buffer = self.buffer_path(object);
+        let staged = self.scratch_dir.join(format!("{}.replace", object.0));
+        let reopened = edit_of.is_some();
+        let edit_of = match edit_of {
+            Some(base) => Some(base.to_string()),
+            None if buffer.exists() => self.db.pending_upload(object)?.map(|p| p.base_etag),
+            None => None,
+        };
+        let local = if edit_of.is_some() { &buffer } else { &staged };
+        // The version whose content is about to be copied, the only one that may be
+        // removed afterwards. For an edit that is the one it was made from, not the
+        // row's: a listing may have told the row of a newer one, which the edit
+        // knows nothing of. Otherwise it is settled before the content is read, so
+        // a newer one can only make the removal refuse.
+        let source_etag = match &edit_of {
+            Some(base) => {
+                Some(base.clone()).filter(|b| !b.is_empty() && b != wusel_fsm::UNKNOWN_VERSION)
+            }
+            None if source.etag.is_empty() => ctx.rt.block_on(ctx.dav.etag_of(&source.path))?,
+            None => Some(source.etag.clone()),
+        };
+        let outcome = (|| {
+            if local == &staged {
+                std::fs::create_dir_all(&self.scratch_dir)?;
+                let mut out = std::fs::File::create(&staged)?;
+                self.content.stream_to(&source, &mut out)?;
+            }
+            ctx.desktop.set_status(crate::desktop::Status::Syncing);
+            let updated = self.update_target(&ctx, &source, &target, precondition, local);
+            // Failed or not, nothing is left pending: a rename that fails says so
+            // to whoever asked for it, and the source is still where it was.
+            ctx.desktop.set_status(crate::desktop::Status::Idle);
+            updated
+        })();
+        let _ = std::fs::remove_file(&staged);
+        let version = outcome?;
+        if !reopened {
+            // Nobody has this buffer open. Without an edit it is a copy of what the
+            // file held before; with one, that is safe on the server now.
+            let _ = std::fs::remove_file(&buffer);
+        }
+        if !reopened || matches!(version, Completion::Uploaded { .. }) {
+            if let Err(e) = self.db.clear_pending_upload(object) {
+                tracing::debug!(%e, path = %source.path, "landed, but still on record as owed");
+            }
+        }
+
+        // From here on the content is safe.
+        ctx.write_epoch
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        let removed = match &source_etag {
+            Some(etag) => ctx.rt.block_on(ctx.dav.delete_version(&source.path, etag)),
+            // Without a version to name, "what we copied" cannot be told from
+            // "what somebody saved there since".
+            None => Ok(false),
+        };
+        match removed {
+            Ok(true) => {}
+            Ok(false) => tracing::warn!(path = %source.path,
+                "replaced the target of a rename, but its source has changed on the server — left there"),
+            Err(e) => tracing::warn!(%e, path = %source.path,
+                "replaced the target of a rename, but could not remove its source"),
+        }
+        // The source's own blob belongs to nothing any more; a pin marker would
+        // keep it exempt from the cache budget for good.
+        if let Some(file_id) = source.file_id {
+            self.content.unpin_file(file_id);
+        }
+        Ok(version)
+    }
+
+    /// The upload half of [`Self::replace_remote`].
+    fn update_target(
+        &mut self,
+        ctx: &WriteContext,
+        source: &NodeRow,
+        target: &NodeRow,
+        precondition: &wusel_fsm::Precondition,
+        local: &std::path::Path,
+    ) -> crate::Result<Completion> {
+        use crate::webdav::{Precondition, PutResult};
+        let precondition = Precondition::from(precondition);
+        let base_etag = match &precondition {
+            Precondition::Match(etag) => etag.as_str(),
+            Precondition::MustNotExist | Precondition::Unconditional => "",
+        };
+        let size = std::fs::metadata(local)?.len();
+        // A rename keeps the time of the file it moves.
+        let mtime = (source.mtime > 0).then_some(source.mtime);
+        let sent = send_over(ctx, &target.path, local, size, &precondition, mtime)?;
+        Ok(match sent {
+            PutResult::Uploaded(etag) => {
+                let etag = etag.unwrap_or_default();
+                if !etag.is_empty() {
+                    // So the next read of what was just saved stays local.
+                    if let Err(e) = self.content.store_file(target, local, &etag) {
+                        tracing::debug!(%e, path = %target.path, "could not cache a replaced file");
+                    }
+                }
+                Completion::Uploaded { etag, size }
+            }
+            PutResult::Conflict => {
+                run_conflict_resolution(ctx, &mut self.db, target, base_etag, local, size)?;
+                // It merged, or made a copy: ask what the name holds now. If that
+                // fails, claim the old version — the next listing corrects it, and
+                // until then a save based on it is a conflict, not an overwrite.
+                let (size, etag) = match ctx.rt.block_on(ctx.dav.remote_meta(&target.path)) {
+                    Ok(Some(there)) => there,
+                    _ => (target.size, base_etag.to_string()),
+                };
+                Completion::Resolved { etag, size }
+            }
+        })
     }
 
     /// Serve a range through the content source.

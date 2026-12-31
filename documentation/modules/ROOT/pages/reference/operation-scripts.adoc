@@ -217,6 +217,13 @@ save — write an ignored temporary file, then rename it onto the real document 
 and everything unusual about it is there because that sequence has to come out
 right, including the rule that a failed upload must not fail the rename.
 
+The right one has a step the diagram does not show: it looks at what the new name
+holds. A server-side `MOVE` only goes to a name that is free (`Overwrite: F`, and
+`EEXIST` if it turns out not to be) or to an empty directory — empty here as well,
+with no file in it that has yet to reach the server. If a file is there that we
+know of, there is no `MOVE`: the file is updated from the source, asserting its
+known version, and the source is deleted afterwards.
+
 == What these diagrams do not show
 
 * **Timing.** A step is a step whether it takes 40 µs or four minutes. That is
