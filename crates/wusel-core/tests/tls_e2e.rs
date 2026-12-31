@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end proof of the TLS trust modes against a real self-signed HTTPS
 //! server (generated at runtime), so the behaviour is verified in CI rather than

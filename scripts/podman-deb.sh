@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Build the Wusel .deb in a Debian container (for a macOS host, or a Fedora
 # one). Builds the Debian image if needed, runs packaging/deb/build-deb.sh

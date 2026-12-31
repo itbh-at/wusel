@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for mtime propagation: a mtime set via `setattr` is sent as
 //! `X-OC-Mtime` on the upload, so the server-side file carries it (what

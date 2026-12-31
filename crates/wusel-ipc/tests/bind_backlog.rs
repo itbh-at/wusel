@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The start-up race that wedged the File Provider at "Preparing": the extension
 //! is launched by the system and points at our socket the instant it wants to

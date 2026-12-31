@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Reproduction: a large file copied in many sequential writes (as `cp` does
 //! through the kernel — hundreds of 128 KiB `write()` calls) must accumulate in

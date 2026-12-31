@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 * xref:index.adoc[Start here]
@@ -14,6 +14,7 @@
 .How-to — using Wusel
 * xref:how-to/install-a-package.adoc[Install a package]
 * xref:how-to/install-from-source.adoc[Install from source]
+* xref:how-to/run-wusel-on-macos.adoc[Run Wusel on macOS]
 * xref:how-to/mount-at-login.adoc[Mount at login]
 * xref:how-to/add-another-account.adoc[Add another account]
 * xref:how-to/keep-files-offline.adoc[Keep files offline]

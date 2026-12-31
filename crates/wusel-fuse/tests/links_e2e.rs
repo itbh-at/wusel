@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Nodes Nextcloud cannot store — symbolic links, hard links, FIFOs, sockets,
 //! devices — are refused with `EPERM` through a real mount.

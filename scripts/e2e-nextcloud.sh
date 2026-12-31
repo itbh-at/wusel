@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # End-to-end test against a REAL Nextcloud (not the mock). Expects a Nextcloud
 # reachable at $NC_URL with admin creds, and a wusel binary built with the fuse

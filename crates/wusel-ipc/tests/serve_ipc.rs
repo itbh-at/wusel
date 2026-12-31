@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end proof of the frontend boundary: the real `wusel-core` engine,
 //! built against an in-process `wusel-mock` server exactly as the mount builds

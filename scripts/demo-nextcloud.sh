@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Produce the documentation/marketing screencast (asciicast v2) of wusel against
 # a REAL Nextcloud. Sibling of scripts/e2e-nextcloud.sh, but with a different

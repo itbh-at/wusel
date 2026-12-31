@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Unpinning a file that a pinned folder still covers reports that it stays
 //! offline — the signal that drives the "kept offline by its folder" notice, so

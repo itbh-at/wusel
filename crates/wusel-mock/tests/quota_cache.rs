@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Behavioural test of [`QuotaCache`] against a real `wusel-mock` server — the
 //! caching/refresh logic on top of the wire-level `WebDavClient::quota` test in

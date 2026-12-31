@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import FileProvider
 import Foundation
@@ -30,7 +30,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
         static let open = "at.itbh.wusel.action.openInNextcloud"
         static let reveal = "at.itbh.wusel.action.revealInNextcloud"
         static let copy = "at.itbh.wusel.action.copyInternalLink"
+        static let docs = "at.itbh.wusel.action.openDocumentation"
     }
+
+    /// The documentation site, opened by the root item's one context-menu action.
+    private static let docsURL = "https://wusel.itbh.at/"
 
     required init(domain: NSFileProviderDomain) {
         self.domain = domain
@@ -274,6 +278,12 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 performWeb(.open, reveal: true, itemIdentifiers, progress, completionHandler)
             case Action.copy:
                 performWeb(.copy, reveal: false, itemIdentifiers, progress, completionHandler)
+            case Action.docs:
+                // A fixed link, no engine call: hand it to the agent to open (the
+                // extension is sandboxed away from the browser — see WebActionBridge).
+                WebActionBridge.post(WebAction(kind: .open, url: Self.docsURL))
+                progress.completedUnitCount = progress.totalUnitCount
+                completionHandler(nil)
             default:
                 completionHandler(Engine.nsError(WireError.badRequest))
             }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The mount refuses to host a freedesktop wastebasket, so "Move to Trash" in a
 //! file manager falls back to a real delete (which lands in Nextcloud's own

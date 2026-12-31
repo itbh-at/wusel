@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import FileProvider
 import Foundation
@@ -21,9 +21,16 @@ final class WuselItem: NSObject, NSFileProviderItem, NSFileProviderItemDecoratin
     static let staleDecoration = NSFileProviderItemDecorationIdentifier(
         rawValue: "at.itbh.wusel.decoration.stale")
 
+    /// The emblem shown on a committed change the server has locked for online
+    /// editing (`423 Locked`). Backed by Apple's built-in `.badge.locked` glyph,
+    /// not a custom asset — a custom badge does not render as a clean overlay and
+    /// degrades the item to a "!" state (see the group-folder note below).
+    static let lockedDecoration = NSFileProviderItemDecorationIdentifier(
+        rawValue: "at.itbh.wusel.decoration.locked")
+
     /// Version of the `userInfo` layout the Finder actions read; folded into the
     /// metadata version (see `itemVersion`). Bump it when `userInfo` changes.
-    static let userInfoSchema: UInt8 = 1
+    static let userInfoSchema: UInt8 = 2
 
     // No Team/Group-folder emblem: a File Provider decoration badge needs a UTI
     // conforming to `com.apple.icon-decoration.badge`, Apple ships no team glyph,
@@ -199,16 +206,19 @@ final class WuselItem: NSObject, NSFileProviderItem, NSFileProviderItemDecoratin
         return state != .pinnedPending
     }
 
-    /// Show the outdated emblem on a stale pinned item, otherwise the plain
-    /// offline check on a pinned item whose copy is *here*; nothing on an
-    /// on-demand item, and nothing on a pin still waiting for its bytes —
-    /// "Available Offline" on a file that is not down is the very claim
-    /// `pinned-pending` exists to stop. macOS's own not-downloaded indicator
-    /// already covers that case, and the item still declares
-    /// `downloadEagerlyAndKeepDownloaded`, so the check appears once the copy
-    /// lands. `stale` already implies `pinned` (see the wire), so one badge is
-    /// shown, not both.
+    /// The locked emblem wins over everything: a committed change the server has
+    /// locked for online editing is the one thing the user most needs to see, and
+    /// macOS renders only the first badge-category decoration anyway. Otherwise
+    /// the outdated emblem on a stale pinned item, else the plain offline check on
+    /// a pinned item whose copy is *here*; nothing on an on-demand item, and
+    /// nothing on a pin still waiting for its bytes — "Available Offline" on a
+    /// file that is not down is the very claim `pinned-pending` exists to stop.
+    /// macOS's own not-downloaded indicator already covers that case, and the item
+    /// still declares `downloadEagerlyAndKeepDownloaded`, so the check appears once
+    /// the copy lands. `stale` already implies `pinned` (see the wire), so one
+    /// badge is shown, not both.
     var decorations: [NSFileProviderItemDecorationIdentifier]? {
+        if state == .locked { return [Self.lockedDecoration] }
         if stale { return [Self.staleDecoration] }
         if pinned && offlineCopyIsHere { return [Self.offlineDecoration] }
         return nil
@@ -225,6 +235,10 @@ final class WuselItem: NSObject, NSFileProviderItem, NSFileProviderItemDecoratin
             "pinned": NSNumber(value: pinned),
             "updatable": NSNumber(value: stale || (pinned && !offlineCopyIsHere)),
             "folder": NSNumber(value: isDirectory),
+            // The mount root (the "Wusel" entry under Locations). The per-file
+            // actions (offline, open/reveal/copy link) make no sense on it, so their
+            // activation rules exclude `root`; a documentation action shows only on it.
+            "root": NSNumber(value: itemIdentifier == .rootContainer),
         ]
     }
 

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Conflict handling — the default (no text merge): when the server changed
 //! under us, the upload is rejected (If-Match 412) and our local edit is saved

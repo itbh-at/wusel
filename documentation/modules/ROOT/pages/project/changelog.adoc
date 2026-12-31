@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Changelog
@@ -13,6 +13,38 @@ the RPM is terse because a package changelog is, this page has room to say why.
 
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
+
+== 0.6.0 — 2026-12-31
+
+=== Added
+
+* **Folders show their offline state.** An unpinned folder now reports whether
+  the files below it are online-only, partly here or cached, and GNOME Files
+  draws it as an emblem. The answer comes from local state alone and is omitted
+  for a large folder that cannot be judged within the scan budget. Contributed
+  by J0hn-Lawrence.
+
+* **Locked files are retried.** An upload refused with `423 Locked` (someone
+  editing the file online) used to be parked and never retried. It now waits
+  and retries under its `If-Match` precondition until the lock clears, so it
+  either writes forward or ends as a conflict copy, never a blind overwrite.
+  While waiting, the file shows a new `locked` state: a padlock emblem in GNOME
+  Files, a badge in Finder, and `LOCKED` in `wusel status`. A notification says
+  once when a file is locked and once when it is resolved.
+
+* **Experimental macOS:** `Wusel.app` has its own icon. The "Wusel" entry under
+  Finder's Locations offers the documentation instead of file actions. A Debug
+  build runs beside the installed release as "Wusel (Dev)", with its own state,
+  cache and credentials (`WUSEL_INSTANCE`). New how-to:
+  xref:how-to/run-wusel-on-macos.adoc[Run Wusel on macOS].
+
+=== Fixed
+
+* The file manager learns when an upload ends, so its emblem follows, and a
+  delete is announced only after it is recorded.
+
+* **Experimental macOS:** opened folders are no longer reimported after a
+  reconnect, so a sleep/wake cycle no longer wedges them.
 
 == 0.5.0 — 2026-09-28
 

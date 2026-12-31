@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Reading metadata must never wait on an in-flight upload. With asynchronous
 //! write-back, `flush` returns once the change is durable locally and the upload

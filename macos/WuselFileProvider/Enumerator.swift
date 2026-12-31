@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import FileProvider
 import Foundation
@@ -113,38 +113,26 @@ final class Enumerator: NSObject, NSFileProviderEnumerator {
             do {
                 let client = try Engine.connect()
                 let (head, changes) = try client.changes(since: since)
-                // Recover from a change-log reset. The engine's change log is held
-                // in memory and starts again at a low sequence whenever `serve`
+                // Note a change-log reset. The engine's change log is held in
+                // memory and starts again at a low sequence whenever `serve`
                 // restarts (a crash, a logout, or — during development — Xcode
                 // relaunching the app). `since` is the anchor the *system* persists
                 // across those restarts, so `head < since` means the log reset and
-                // the deltas between the two are gone for good. Any of them could
-                // have been a server-side move or delete that happened while serve
-                // was down; that removal can never be replayed, so the replica
-                // would keep showing files the server no longer has there (exactly
-                // the "stuck listing that in/out navigation won't fix" this guards
-                // against). Re-import the opened folders so the system reconciles
-                // their contents against the current model. Bounded to the folders
-                // the user actually opened and never the whole account (a
-                // root-wide reimport once flooded items with "!"); the low new head
-                // is still adopted below, so this fires once per reset, not a loop.
+                // the deltas between the two are gone for good.
+                //
+                // We do NOT reimport the opened folders here. `reimportItems`
+                // deletes and re-creates the subtree in the replica, and the
+                // re-created items are then pushed back to the server — which,
+                // after a sleep/wake when the network is still settling, fails with
+                // a sticky `.serverUnreachable` (-1004) that wedges the whole
+                // folder until a domain reset. That cost every sleep/wake far
+                // outweighs the rare, non-destructive staleness it was guarding
+                // against: a server-side delete during the downtime is picked up
+                // when the engine next revalidates the folder (it re-lists, emits a
+                // removal, and the working set carries it). The new low head is
+                // adopted below, so the delta stream simply resumes from here.
                 if head < since {
-                    // The reimport below deletes and re-creates the folder subtree
-                    // in the system's replica; the re-create has to reach the
-                    // server. Run against an unreachable one it fails with
-                    // `.serverUnreachable`, and the folder is left wedged with a
-                    // stuck upload error — a "!" that only a domain reset clears
-                    // (confirmed by reproduction). So gate on reachability: skip
-                    // when the server is not known reachable, and let the agent
-                    // re-run the reconcile once the connection is restored. A
-                    // failed query reads as "not reachable" — do not risk it.
-                    if (try? client.reachable()) == true {
-                        Engine.log("change log reset (head=\(head) < since=\(since)) — reconciling opened folders")
-                        KnownContainers.reconcileOpenedFolders(domain: self.domain, log: Engine.log)
-                    } else {
-                        Engine.log(
-                            "change log reset (head=\(head) < since=\(since)) — server unreachable, deferring reconcile")
-                    }
+                    Engine.log("change log reset (head=\(head) < since=\(since)) — resuming the delta stream")
                 }
                 // Report a change only for a child of a folder the user has opened
                 // (an unopened folder must not be seeded — it would show without a

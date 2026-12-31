@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import Foundation
 
@@ -72,6 +72,16 @@ final class ServeSupervisor {
         var environment = ProcessInfo.processInfo.environment
         if let locale = Self.preferredPosixLocale() {
             environment["LANG"] = locale
+        }
+        // Fork the engine's on-disk state per build. The Debug build carries
+        // WUSELInstance = "debug" in its Info.plist; passing it to the engine as
+        // WUSEL_INSTANCE sends `serve` to its own `wusel.debug` state dirs, so the
+        // dev build and the installed release never write the same state DB and can
+        // run side by side. Release leaves the key empty → the plain `wusel` dirs.
+        if let instance = Bundle.main.object(forInfoDictionaryKey: "WUSELInstance") as? String,
+            !instance.isEmpty
+        {
+            environment["WUSEL_INSTANCE"] = instance
         }
         proc.environment = environment
         let startedAt = Date()

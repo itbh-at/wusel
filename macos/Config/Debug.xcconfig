@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
+//
+// Debug configuration. Gives the ⌘R development build a *distinct identity* from
+// the installed Developer-ID release build, so the two coexist on one machine
+// instead of fighting over a single File Provider domain.
+//
+// macOS binds one File Provider domain per (extension bundle id, extension
+// point), owned by the signing identity that registered it — so a Debug build
+// (Apple Development) and a Release build (Developer ID) sharing the same bundle
+// id collide: whichever registered the domain owns it, and the other can neither
+// use nor remove it. The `.debug` suffix below forks the bundle ids, the App
+// Group (hence the shared container and the IPC socket), the File Provider domain
+// id and the display name — so Debug mounts as "Wusel (Dev)" beside "Wusel".
+//
+// $(WUSEL_INSTANCE) goes one level deeper: it forks the *engine's* on-disk state
+// too (the `wusel serve` dirs), so the two builds never share a state DB and can
+// run at the same time, not just coexist as domains.
+//
+// Base is included *first*; these overrides come after, so they win over Base's
+// release defaults. The identifiers composed in Base reference $(WUSEL_ID_SUFFIX)
+// and resolve lazily to the value set here.
+#include "Base.xcconfig"
+
+WUSEL_ID_SUFFIX = .debug
+WUSEL_DISPLAY = Wusel (Dev)
+WUSEL_INSTANCE = debug

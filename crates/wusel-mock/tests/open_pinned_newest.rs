@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The default, `open_pinned = "newest"`: opening an out-of-date pinned file
 //! fetches the current version and the file stays writable.

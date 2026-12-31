@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Build the Antora documentation and publish it to GitHub Pages.
 # One-time repo setup: Settings → Pages → Source = "GitHub Actions".

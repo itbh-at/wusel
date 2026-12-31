@@ -1,6 +1,6 @@
 #!/usr/bin/make -f
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Builds offline, from a vendored dependency tree, the same reasoning as
 # wusel.spec: a real build (sbuild, OBS) runs in a network-less chroot, so

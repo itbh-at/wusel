@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # XcodeGen spec — the single source of truth for the Xcode project. Generate it
 # with `mise run project` (which runs `xcodegen generate`). The resulting
@@ -30,8 +30,8 @@ options:
 # Applied to every target and configuration: the signing defaults that let the
 # project compile with no Apple Developer account (see Config/Base.xcconfig).
 configFiles:
-  Debug: Config/Base.xcconfig
-  Release: Config/Base.xcconfig
+  Debug: Config/Debug.xcconfig
+  Release: Config/Release.xcconfig
 
 settings:
   base:
@@ -97,8 +97,25 @@ targets:
           fi
     settings:
       base:
-        PRODUCT_BUNDLE_IDENTIFIER: at.itbh.wusel.agent
-        PRODUCT_NAME: Wusel
+        # $(WUSEL_APP_ID) carries the per-config suffix (Base/Debug/Release
+        # xcconfig): Release `at.itbh.wusel.agent`, Debug `…agent.debug`.
+        PRODUCT_BUNDLE_IDENTIFIER: $(WUSEL_APP_ID)
+        # PRODUCT_NAME is the .app bundle name AND the executable name — and *that* is
+        # what Finder prints in the sidebar ("Locations") for a File Provider that
+        # vends a single domain. Hard-won: the sidebar label is NOT the domain's
+        # displayName, NOT the app's CFBundleDisplayName/CFBundleName, and NOT the
+        # extension's name — changing any of those leaves the mount showing the bundle
+        # name. Only renaming the product changes the sidebar label. (The domain
+        # displayName is not wasted: it is the second half of the
+        # ~/Library/CloudStorage/<product>-<domain> folder name, and it is what the
+        # sidebar shows once an account has *more than one* domain.) $(WUSEL_DISPLAY)
+        # keeps Release as "Wusel"/"Wusel.app" and makes Debug "Wusel (Dev)", so the
+        # two mounts are finally distinguishable. See the develop-on-macos how-to.
+        PRODUCT_NAME: $(WUSEL_DISPLAY)
+        # The app icon (WuselAgent/Assets.xcassets/AppIcon.appiconset): the Wusel
+        # mascot on a cream rounded card. Shown in Finder, the DMG and About — the
+        # agent is LSUIElement, so there is no Dock icon to carry it.
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         INFOPLIST_KEY_NSHumanReadableCopyright: "Copyright 2026 IT Beratung Hermann GmbH"
         # The pre-build script shells out to cargo/mise and writes Resources/wusel
         # outside DerivedData, which script sandboxing forbids.
@@ -106,12 +123,23 @@ targets:
     info:
       path: WuselAgent/Info.plist
       properties:
-        CFBundleDisplayName: Wusel
+        # $(WUSEL_DISPLAY): "Wusel", or "Wusel (Dev)" for the dev build.
+        CFBundleDisplayName: $(WUSEL_DISPLAY)
         # A background agent: no Dock icon, no menu bar. launchd starts it.
         LSUIElement: true
         # The resolved App Group id, so SharedPaths can find the shared container
         # at runtime without hard-coding the Team ID.
         WUSELAppGroup: $(WUSEL_APP_GROUP)
+        # The File Provider domain's identity, read at runtime (App.swift) instead
+        # of hard-coded, so Debug and Release register *separate* domains and mount
+        # side by side ("Wusel" and "Wusel (Debug)").
+        WUSELDomainIdentifier: $(WUSEL_DOMAIN_ID)
+        WUSELDomainDisplayName: $(WUSEL_DISPLAY)
+        # The engine state namespace ($(WUSEL_INSTANCE): empty for Release, "debug"
+        # for the dev build). The agent passes it to `wusel serve` as WUSEL_INSTANCE
+        # so the dev engine uses its own `wusel.debug` state dirs and the two builds
+        # can run at once without sharing a state DB.
+        WUSELInstance: $(WUSEL_INSTANCE)
     # Non-sandboxed daemon (spawns `wusel serve`, reads credentials), but a
     # member of the App Group so it shares the extension's container (the socket
     # meeting point). WUSEL_APP_GROUP is composed from the Team ID at build time
@@ -135,7 +163,9 @@ targets:
     settings:
       base:
         # An app extension's bundle id must be prefixed by the host app's.
-        PRODUCT_BUNDLE_IDENTIFIER: at.itbh.wusel.agent.FileProvider
+        # $(WUSEL_EXT_ID) is $(WUSEL_APP_ID).FileProvider, so the prefix holds in
+        # every configuration (Debug: at.itbh.wusel.agent.debug.FileProvider).
+        PRODUCT_BUNDLE_IDENTIFIER: $(WUSEL_EXT_ID)
         PRODUCT_NAME: WuselFileProvider
     info:
       path: WuselFileProvider/Info.plist
@@ -170,9 +200,12 @@ targets:
           # wrong form shows as a missing entry, not an error. The Name is the
           # localization key resolved from Localizable.strings (en/de).
           NSExtensionFileProviderActions:
+            # Every file/folder action excludes the mount root ($i.userInfo.root):
+            # these belong on items inside the mount, not on the "Wusel" sidebar entry
+            # itself, which instead gets the documentation action below.
             - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.makeAvailableOffline
               NSExtensionFileProviderActionName: Make Available Offline
-              NSExtensionFileProviderActionActivationRule: 'SUBQUERY(fileproviderItems, $i, $i.userInfo.pinned != YES).@count > 0'
+              NSExtensionFileProviderActionActivationRule: 'SUBQUERY(fileproviderItems, $i, $i.userInfo.pinned != YES AND $i.userInfo.root != YES).@count > 0'
             - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.removeOfflineAvailability
               NSExtensionFileProviderActionName: Remove Offline Availability
               NSExtensionFileProviderActionActivationRule: 'SUBQUERY(fileproviderItems, $i, $i.userInfo.pinned == YES).@count > 0'
@@ -181,13 +214,18 @@ targets:
               NSExtensionFileProviderActionActivationRule: 'SUBQUERY(fileproviderItems, $i, $i.userInfo.updatable == YES).@count > 0'
             - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.openInNextcloud
               NSExtensionFileProviderActionName: Open in Nextcloud
-              NSExtensionFileProviderActionActivationRule: 'fileproviderItems.@count == 1'
+              NSExtensionFileProviderActionActivationRule: 'fileproviderItems.@count == 1 AND SUBQUERY(fileproviderItems, $i, $i.userInfo.root == YES).@count == 0'
             - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.revealInNextcloud
               NSExtensionFileProviderActionName: Open Folder in Nextcloud
               NSExtensionFileProviderActionActivationRule: 'fileproviderItems.@count == 1 AND SUBQUERY(fileproviderItems, $i, $i.userInfo.folder == YES).@count == 0'
             - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.copyInternalLink
               NSExtensionFileProviderActionName: Copy Internal Link
-              NSExtensionFileProviderActionActivationRule: 'fileproviderItems.@count == 1'
+              NSExtensionFileProviderActionActivationRule: 'fileproviderItems.@count == 1 AND SUBQUERY(fileproviderItems, $i, $i.userInfo.root == YES).@count == 0'
+            # Root only: the "Wusel" sidebar entry offers a link to the documentation
+            # (the agent opens it — see FileProviderExtension.performAction / docsURL).
+            - NSExtensionFileProviderActionIdentifier: at.itbh.wusel.action.openDocumentation
+              NSExtensionFileProviderActionName: Open Documentation
+              NSExtensionFileProviderActionActivationRule: 'SUBQUERY(fileproviderItems, $i, $i.userInfo.root == YES).@count > 0'
           # A Finder emblem for offline-available (pinned) items, so the user can
           # tell them apart from on-demand ones. The item lists this decoration's
           # identifier when pinned (see WuselItem / NSFileProviderItemDecorating);
@@ -201,6 +239,13 @@ targets:
               Category: Badge
               BadgeImageType: com.apple.icon-decoration.badge.warning
               Label: Offline Copy Outdated
+            # A committed change the server has locked for online editing. The
+            # built-in `.badge.locked` glyph — like checkmark/warning above, a
+            # system UTI, so no custom asset and no "!" degradation.
+            - Identifier: at.itbh.wusel.decoration.locked
+              Category: Badge
+              BadgeImageType: com.apple.icon-decoration.badge.locked
+              Label: Locked for Online Editing
             # No Team/Group-folder badge: `BadgeImageType` must be a UTI
             # conforming to `com.apple.icon-decoration.badge`, Apple ships no team
             # glyph, and a custom-UTI badge does not render cleanly and degrades

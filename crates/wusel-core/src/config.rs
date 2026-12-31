@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Configuration and default paths.
 //!
@@ -13,6 +13,11 @@
 //! Each honours its `XDG_*_HOME` override. The app password lives in the OS
 //! keyring by default; the `0600` file under the config dir is the fail-soft
 //! fallback (and the opt-out, `[auth] keyring = false`).
+//!
+//! The `wusel` directory segment can be namespaced with `WUSEL_INSTANCE`, so two
+//! independent installations coexist on one machine without sharing state (see
+//! [`app_dir`]). The macOS development build sets it; everything else leaves it
+//! unset and keeps the plain `wusel` directories.
 
 use std::path::PathBuf;
 
@@ -48,7 +53,7 @@ impl Config {
 
 /// `$XDG_CONFIG_HOME/wusel` or `~/.config/wusel`.
 pub fn config_dir() -> PathBuf {
-    xdg_dir("XDG_CONFIG_HOME", ".config").join("wusel")
+    xdg_dir("XDG_CONFIG_HOME", ".config").join(app_dir())
 }
 
 /// `$XDG_STATE_HOME/wusel` or `~/.local/state/wusel`.
@@ -56,7 +61,7 @@ pub fn config_dir() -> PathBuf {
 /// State (regenerable from the server) belongs in `XDG_STATE_HOME`, not
 /// `XDG_DATA_HOME` — the latter is for genuine user data, which we do not have.
 pub fn state_dir() -> PathBuf {
-    xdg_dir("XDG_STATE_HOME", ".local/state").join("wusel")
+    xdg_dir("XDG_STATE_HOME", ".local/state").join(app_dir())
 }
 
 /// Where the IPC socket lives: `$XDG_RUNTIME_DIR/wusel` when there is a session
@@ -75,7 +80,7 @@ pub fn state_dir() -> PathBuf {
 pub fn ipc_dir() -> PathBuf {
     if let Ok(val) = std::env::var("XDG_RUNTIME_DIR") {
         if !val.is_empty() {
-            return PathBuf::from(val).join("wusel");
+            return PathBuf::from(val).join(app_dir());
         }
     }
     state_dir()
@@ -83,7 +88,7 @@ pub fn ipc_dir() -> PathBuf {
 
 /// `$XDG_CACHE_HOME/wusel` or `~/.cache/wusel`.
 pub fn cache_dir() -> PathBuf {
-    xdg_dir("XDG_CACHE_HOME", ".cache").join("wusel")
+    xdg_dir("XDG_CACHE_HOME", ".cache").join(app_dir())
 }
 
 /// `$XDG_RUNTIME_DIR/wusel` — the per-user, per-session tmpfs the kernel clears
@@ -93,10 +98,10 @@ pub fn cache_dir() -> PathBuf {
 pub fn runtime_dir() -> PathBuf {
     if let Ok(val) = std::env::var("XDG_RUNTIME_DIR") {
         if !val.is_empty() {
-            return PathBuf::from(val).join("wusel");
+            return PathBuf::from(val).join(app_dir());
         }
     }
-    std::env::temp_dir().join("wusel")
+    std::env::temp_dir().join(app_dir())
 }
 
 /// The diagnostics socket for a mount, where it serves its state and
@@ -128,6 +133,28 @@ pub fn credentials_path() -> PathBuf {
 /// SQLite metadata DB for the default account.
 pub fn state_db_path() -> PathBuf {
     state_dir().join("state.sqlite")
+}
+
+/// The application directory segment, normally `wusel`, optionally namespaced by
+/// `WUSEL_INSTANCE` to `wusel.<instance>`.
+///
+/// This is the single lever that isolates one installation's whole tree — state,
+/// config, cache and the IPC socket — from another's on the same machine. It
+/// exists for one concrete need: on macOS a developer runs the Xcode `⌘R` build
+/// *beside* the installed Developer-ID release and must not have the two engines
+/// write the same `state.sqlite`. The macOS Debug build passes
+/// `WUSEL_INSTANCE=debug`; the release build and Linux leave it unset, so the
+/// directories stay exactly `wusel` and nothing changes for them.
+///
+/// Why an environment variable and not a named [`Account`]: an account is one
+/// Nextcloud login, and these two installations may well sync the *same* account
+/// — the thing that must differ is the installation, a level above the account.
+/// The value is sanitized, so it is always a safe single path segment.
+fn app_dir() -> String {
+    match std::env::var("WUSEL_INSTANCE") {
+        Ok(v) if !v.trim().is_empty() => format!("wusel.{}", sanitize(v.trim())),
+        _ => "wusel".to_string(),
+    }
 }
 
 /// Resolves an XDG base dir: the `$XDG_*_HOME` override if set, else `~/<default>`.
@@ -1132,6 +1159,43 @@ mod tests {
             .credentials_path()
             .ends_with("accounts/Work_Client_/credentials.json"));
         assert_ne!(work.state_db_path(), state_db_path());
+    }
+
+    #[test]
+    fn instance_namespaces_the_whole_tree() {
+        // Mutates WUSEL_INSTANCE, a process-global — serialize against every other
+        // env-reading test.
+        let _env = crate::TEST_ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        std::env::remove_var("WUSEL_INSTANCE");
+        assert!(config_dir().ends_with("wusel"), "unset keeps the plain dir");
+        assert!(state_dir().ends_with("wusel"));
+        assert!(cache_dir().ends_with("wusel"));
+
+        std::env::set_var("WUSEL_INSTANCE", "debug");
+        // Every base dir forks together, so a debug build shares nothing with the
+        // release build — different state DB above all.
+        assert!(config_dir().ends_with("wusel.debug"));
+        assert!(state_dir().ends_with("wusel.debug"));
+        assert!(cache_dir().ends_with("wusel.debug"));
+        assert_ne!(state_db_path(), {
+            std::env::remove_var("WUSEL_INSTANCE");
+            state_db_path()
+        });
+
+        // A hostile value cannot escape its single path segment.
+        std::env::set_var("WUSEL_INSTANCE", "../evil");
+        let expected = format!("wusel.{}", sanitize("../evil"));
+        assert_eq!(
+            std::path::Path::new(&expected).components().count(),
+            1,
+            "the namespaced segment is always a single path component"
+        );
+        assert!(config_dir().ends_with(&expected));
+
+        std::env::remove_var("WUSEL_INSTANCE");
     }
 }
 

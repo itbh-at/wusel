@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Stamp the binary with the commit it was built from and when, so a log line
 //! or `--version` can say exactly which engine is running — the on-disk binary

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Behavioural test of the WebDAV client over real HTTP, against `wusel-mock` —
 //! no Nextcloud needed. This covers the request + response path, not just the

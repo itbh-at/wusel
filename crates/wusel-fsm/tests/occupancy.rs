@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The switchboard: what the machine does with requests that meet a busy
 //! object, and that every waiter is eventually answered exactly once.
@@ -877,7 +877,13 @@ fn a_remove_waits_for_the_upload_of_the_file_it_removes() {
     );
     assert_eq!(only_job(&a), Job::DeleteRemote { object: child });
     let a = m.on_completion(child, Completion::Done);
-    assert_eq!(only_job(&a), Job::DiscardBuffer { object: child });
+    assert_eq!(
+        only_job(&a),
+        Job::DiscardBuffer {
+            object: child,
+            announce: false
+        }
+    );
     let a = m.on_completion(child, Completion::Done);
     assert_eq!(only_job(&a), Job::RemoveRows { object: child });
     let a = m.on_completion(child, Completion::Done);

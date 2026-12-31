@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Central error types for wusel-core.
 
@@ -141,16 +141,35 @@ impl Error {
     /// Permanent: a client refusal (4xx — wrong permissions, a name conflict, a
     /// malformed request) that will not fix itself, plus `507 Insufficient
     /// Storage` (no quota). Not permanent: `408`/`429` (slow down / try again),
-    /// every other 5xx, and every transport error (timeout, connection reset).
+    /// `423 Locked` (see [`Self::is_locked`]), every other 5xx, and every
+    /// transport error (timeout, connection reset).
     #[must_use]
     pub fn is_permanent(&self) -> bool {
         match self {
             Error::Denied => true,
             Error::HttpStatus { status, .. } => {
-                *status == 507 || ((400..500).contains(status) && *status != 408 && *status != 429)
+                *status == 507
+                    || ((400..500).contains(status)
+                        && *status != 408
+                        && *status != 429
+                        && *status != 423)
             }
             _ => false,
         }
+    }
+
+    /// Whether the server refused the write because the file is **locked** —
+    /// `423 Locked`, which Nextcloud returns while someone edits the file online
+    /// (the Text/Office app takes a WebDAV lock for the session).
+    ///
+    /// A lock is temporary by nature: it clears when the editor is done. So this
+    /// is deliberately *not* [`Self::is_permanent`] — the upload must wait and
+    /// retry, not park for good. But it is not an ordinary transient hiccup
+    /// either: it can last as long as the other session stays open, so the
+    /// uploader shows it as its own visible state rather than a silent retry.
+    #[must_use]
+    pub fn is_locked(&self) -> bool {
+        matches!(self, Error::HttpStatus { status: 423, .. })
     }
 }
 
@@ -182,6 +201,12 @@ mod tests {
         assert!(!http(503).is_permanent(), "service unavailable");
         assert!(!http(408).is_permanent(), "request timeout");
         assert!(!http(429).is_permanent(), "too many requests");
+        assert!(
+            !http(423).is_permanent(),
+            "locked clears when the editor is done"
+        );
+        assert!(http(423).is_locked(), "423 is the lock status");
+        assert!(!http(409).is_locked(), "a conflict is not a lock");
         assert!(
             !Error::Http("connection reset".into()).is_permanent(),
             "a transport error is transient"

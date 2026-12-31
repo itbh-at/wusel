@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The decision core: what one object is doing, which step it is on, and who is
 //! waiting behind it.
@@ -321,8 +321,17 @@ pub enum Job {
     /// the bytes are known to still need sending, rather than let the flow
     /// vanish and the record look as if it were still queued.
     SetUploadError { object: ObjectId, message: String },
-    /// Drop the write buffer's file.
-    DiscardBuffer { object: ObjectId },
+    /// Mark the pending record `locked`: the server refused with `423 Locked`
+    /// (an online editor holds the file). Unlike [`Job::SetUploadError`] the
+    /// record stays retriable — the uploader tries again until the lock clears —
+    /// but shows as its own state meanwhile.
+    SetUploadLocked { object: ObjectId, message: String },
+    /// Drop the write buffer's file. `announce` tells the frontend the file's
+    /// emblem moved on (an upload landed → cached): true where this is the final
+    /// step of a publish, false in a delete, where the row is about to go and the
+    /// deletion is announced only after it is gone (see `RemoveRows`) — announcing
+    /// the still-present node here would race the removal into a stale emblem.
+    DiscardBuffer { object: ObjectId, announce: bool },
     /// Create an empty write buffer.
     CreateBuffer { object: ObjectId },
     /// Put bytes into the write buffer.
@@ -381,6 +390,7 @@ impl Job {
             | Job::MarkPending { .. }
             | Job::ClearPending { .. }
             | Job::SetUploadError { .. }
+            | Job::SetUploadLocked { .. }
             | Job::RecordMtime { .. }
             | Job::RecordExec { .. } => Executor::DbWrite,
             Job::FetchRange { .. }
@@ -442,6 +452,7 @@ impl Job {
             | Job::MarkPending { .. }
             | Job::ClearPending { .. }
             | Job::SetUploadError { .. }
+            | Job::SetUploadLocked { .. }
             | Job::TruncateBuffer { .. }
             | Job::RecordMtime { .. }
             | Job::RecordExec { .. } => false,
@@ -569,4 +580,9 @@ pub enum Failure {
     /// any other failure; what it means is decided by the executor that raised
     /// it — for an upload, that the change is parked rather than retried.
     Permanent,
+    /// A step failed because the object is locked server-side (`423 Locked`): an
+    /// online editor holds it. Retrying *is* right — the lock clears on its own —
+    /// but the record is marked `locked` so every frontend shows it, rather than
+    /// retried silently like an ordinary transient fault.
+    Locked,
 }

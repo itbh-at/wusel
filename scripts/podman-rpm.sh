@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Build the Wusel RPM in a Fedora container (for a macOS host without a Fedora
 # machine). Builds the Fedora image if needed, runs packaging/rpm/build-rpm.sh

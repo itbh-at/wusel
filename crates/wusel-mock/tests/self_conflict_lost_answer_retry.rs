@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! A retry of an upload whose answer was lost must not leave a "conflicted
 //! copy" of the very same bytes beside the file.

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Local counterpart to the GitHub E2E workflow: boot a real Nextcloud and the
 # FUSE dev container in one podman network, build wusel, and run the same

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Stopping is bounded, whatever the pools are doing.
 //!
@@ -81,6 +81,7 @@ fn stopping_does_not_wait_for_a_worker_stuck_in_a_job() {
         push_floor_secs: 2,
         invalidate_after: Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };

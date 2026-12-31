@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Shared harness for the FUSE end-to-end tests: a fixture tree served by the
 //! in-process `wusel-mock` WebDAV server, mounted for real through the kernel.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Conflict handling — the opt-in text merge (`[sync] text_merge = true`): when
 //! local and server edits are disjoint, a 3-way merge combines them and uploads

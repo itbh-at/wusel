@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `wusel status` — what the mount is doing right now, by file name.
 //!
@@ -218,6 +218,7 @@ impl Status {
                     UploadState::Uploading => "sending",
                     UploadState::Pending => "waiting",
                     UploadState::Error => "PARKED",
+                    UploadState::Locked => "LOCKED",
                 };
                 o.push_str(&format!("  {label:<10} {}\n", u.path));
                 if let Some(e) = &u.last_error {

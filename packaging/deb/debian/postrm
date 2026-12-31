@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # On a real removal (not an upgrade) remove the cloud-provider registrations the
 # *binary* wrote at runtime for named accounts — the package never owned those,

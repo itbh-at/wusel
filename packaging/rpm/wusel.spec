@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 #
 # RPM spec for Wusel. Builds from source, in the buildroot, with no network
 # access — the only thing a chroot-based build service (COPR, OBS, `mock`)
@@ -194,6 +194,14 @@ fi
 %{_datadir}/icons/hicolor/scalable/emblems/wusel-emblem-*.svg
 
 %changelog
+* Thu Dec 31 2026 Christoph D. Hermann <christoph.hermann@itbh.at> - 0.6.0-1
+- Show whether an unpinned folder is online-only, partial or cached
+- Retry an upload refused with 423 Locked instead of parking it; new `locked`
+  state (padlock emblem, Finder badge, `LOCKED` in `wusel status`)
+- Announce the end of an upload and a finished delete to the file manager
+- macOS (experimental): app icon; stop reimporting opened folders after a wake;
+  root entry offers documentation; Debug build runs beside the release
+
 * Mon Sep 28 2026 Christoph D. Hermann <christoph.hermann@itbh.at> - 0.5.0-1
 - HTTP/2 over TLS; periodic sync polling and a catch-up after every notify_push reconnect
 - GNOME Files integration split into its own package (wusel-nautilus) with a Wusel submenu

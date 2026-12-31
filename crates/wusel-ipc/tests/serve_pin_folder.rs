@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Pinning a whole folder over the socket — the "make available offline" a
 //! file-manager context menu offers on a directory (Nautilus, Finder), matching

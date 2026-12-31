@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Contributing
@@ -116,7 +116,11 @@ and `build-fuse` reproduce the CI job locally; on macOS `build-fuse` cannot run
 on the host — see xref:how-to/develop-on-macos.adoc[Develop on macOS]. After
 `mise run setup-hooks`, a `pre-push` hook runs the same checks except
 `build-fuse`, plus `mise run fuse-test` in the podman container, before every
-push; `WUSEL_SKIP_PREPUSH=1 git push` skips it for work in progress. See
+push. It is path-aware — the expensive Rust steps (`clippy`, `check`, `test`,
+`fuse-test`) run only when a Rust-relevant path changed, so a docs- or
+macOS-only push skips the container; it falls back to the full gate when the
+changed set is unclear. `WUSEL_SKIP_PREPUSH=1 git push` skips it for work in
+progress, and `WUSEL_PREPUSH_ALL=1 git push` forces the full gate. See
 xref:tutorials/set-up-a-development-environment.adoc[Set up a development
 environment].
 

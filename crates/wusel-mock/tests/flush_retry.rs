@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end: a failed upload must NOT lose the buffered edit. The mock fails
 //! the first `PUT` to a `*.fail-once` file (a stand-in for the 500 a real server

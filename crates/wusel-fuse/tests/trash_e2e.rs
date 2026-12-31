@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The mount gives a freedesktop wastebasket no place to live: an existing
 //! `.Trash-<uid>` on the server is hidden (not listed, not resolvable), and a

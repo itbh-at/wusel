@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import AppKit
 import FileProvider
@@ -38,9 +38,22 @@ enum WuselAgentMain {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     /// One domain per account; a single "default" account for now.
-    private let domain = NSFileProviderDomain(
-        identifier: NSFileProviderDomainIdentifier(rawValue: "at.itbh.wusel.default"),
-        displayName: "Wusel")
+    ///
+    /// Identifier and display name come from the Info.plist (`WUSELDomainIdentifier`
+    /// / `WUSELDomainDisplayName`, composed from the per-config suffix in the
+    /// xcconfig), not hard-coded — so a Debug build registers its *own* domain
+    /// (`at.itbh.wusel.debug.default`, "Wusel (Debug)") and coexists with the
+    /// installed release build instead of fighting it for the single domain. The
+    /// fallbacks are the release identity, for an older Info.plist.
+    private let domain: NSFileProviderDomain = {
+        let id = Bundle.main.object(forInfoDictionaryKey: "WUSELDomainIdentifier") as? String
+            ?? "at.itbh.wusel.default"
+        let name = Bundle.main.object(forInfoDictionaryKey: "WUSELDomainDisplayName") as? String
+            ?? "Wusel"
+        return NSFileProviderDomain(
+            identifier: NSFileProviderDomainIdentifier(rawValue: id),
+            displayName: name)
+    }()
 
     /// Keeps the engine's `wusel serve` alive for as long as the agent runs.
     private let serve = ServeSupervisor(socketPath: SharedPaths.socketPath)
@@ -176,15 +189,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
-    /// The one-shot domain-reset marker: `~/.config/wusel/reset-domain`. Dropping
-    /// this file makes the next launch rebuild the replica from scratch. It lives
-    /// outside the App Group container on purpose — macOS shields that container
-    /// from external tools (Terminal, scripts) via TCC, so a marker there could
-    /// not be dropped to trigger a recovery. The non-sandboxed agent reaches the
-    /// real home directory directly.
+    /// The one-shot domain-reset marker: `~/.config/wusel/reset-domain` (or
+    /// `~/.config/wusel.debug/reset-domain` for the dev build). Dropping this file
+    /// makes the next launch rebuild the replica from scratch. It lives outside the
+    /// App Group container on purpose — macOS shields that container from external
+    /// tools (Terminal, scripts) via TCC, so a marker there could not be dropped to
+    /// trigger a recovery. The non-sandboxed agent reaches the real home directory
+    /// directly. The directory tracks `WUSELInstance` so it matches the engine's own
+    /// config dir, and a reset of the dev mount never touches the release's.
     private var resetMarkerURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".config/wusel/reset-domain")
+        let instance = (Bundle.main.object(forInfoDictionaryKey: "WUSELInstance") as? String)
+            .flatMap { $0.isEmpty ? nil : $0 }
+        let dir = instance.map { "wusel.\($0)" } ?? "wusel"
+        return FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent(".config/\(dir)/reset-domain")
     }
 
     /// Register the File Provider domain. If a reset marker is present, discard

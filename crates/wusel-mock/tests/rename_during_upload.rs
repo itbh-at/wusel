@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Renaming a freshly created file while its first upload is still in flight
 //! must not leave a ghost at the old name, spawn a conflicted copy, or lose the

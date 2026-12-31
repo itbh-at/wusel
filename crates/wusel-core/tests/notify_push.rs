@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for the notify_push client: a fake server advertises the endpoint
 //! via OCS capabilities and, over WebSocket, authenticates then pushes

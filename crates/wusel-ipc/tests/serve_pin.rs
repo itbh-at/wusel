@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Pinning over the socket: a `pin` op keeps a file offline and `stat` then
 //! reports it pinned, `unpin` reverses it. This is what a Finder "make available

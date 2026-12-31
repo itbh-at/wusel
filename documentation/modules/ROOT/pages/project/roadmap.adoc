@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Roadmap
@@ -354,6 +354,16 @@ ground.
    engine over the xref:explanation/status-protocol.adoc[wusel-ipc socket].
    **Experimental** — the frontend is young; the engine underneath is the same
    one Linux uses.
+** ⬜ *Stream content through on macOS instead of caching it a second time.* On
+   macOS the File Provider keeps its own materialized copy of every downloaded
+   file and serves all later reads from it, so the engine's own LRU cache blob
+   (`cache_max_bytes`, 5 GiB by default) is largely redundant there — a read
+   stores the bytes twice on disk. Under FUSE the engine cache is essential (the
+   kernel reads through the engine on every access); under File Provider the
+   engine only needs to deliver the bytes once, so the `serve` content path
+   should stream the download straight to the extension (`get_streaming`) without
+   persisting a blob. The content source is already pluggable, so this is a
+   serve-path swap, not an engine change.
 ** ⬜ *Windows*: the Cloud Filter API via `windows-rs` — native placeholders +
    Explorer status on the official API (no FUSE-style shim), range-based
    hydration as our content path already has. Still the structurally easiest

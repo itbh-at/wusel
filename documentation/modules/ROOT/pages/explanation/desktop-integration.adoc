@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Desktop integration
@@ -312,6 +312,43 @@ the packages, not in the binary.
 Per-file emblems exist for Nautilus (below). Still open (own plugins, reading
 the *same* daemon state): Dolphin, Nemo, Thunar.
 
+== macOS: the Finder sidebar entry (what names the mount)
+
+On macOS the mount shows up under *Locations* in the Finder sidebar, and the
+backing folder is `~/Library/CloudStorage/<name>`. What macOS prints there is not
+obvious, and most of the levers you would reach for do **nothing** — so this is
+written down once, hard-won:
+
+* The sidebar label for a File Provider that vends a **single domain** is the
+  **containing app's product name** — the `.app` bundle name, which is also the
+  executable name (`PRODUCT_NAME`). It is **not** the domain's `displayName`, nor
+  the app's `CFBundleDisplayName`/`CFBundleName`, nor the extension's name.
+  Changing any of those leaves the sidebar showing the bundle name. Only renaming
+  the product changes the label.
+* The `~/Library/CloudStorage` folder is named `<product>-<domain displayName>`.
+  So the domain `displayName` is not wasted — it is the second half of that folder
+  name, and (see below) it is what the sidebar shows once there is more than one
+  domain.
+
+This is why the dev build is built as `Wusel (Dev).app` (a per-configuration
+`PRODUCT_NAME`, see `macos/project.yml`): it is the only way to get a second,
+distinguishable *Wusel (Dev)* entry beside the installed *Wusel* — the two are
+separate apps, each with one domain, so each collapses to its own product name.
+
+=== More than one Nextcloud account
+
+An account maps to one File Provider **domain** under the single release app. With
+two or more domains the sidebar stops collapsing to the bare product name and
+labels each entry with that domain's `displayName`, so the accounts are told apart
+by the names we give them — e.g. a *Wusel* for the default account and a
+*Work* (or whatever the second account is named) beside it, both vended by the one
+*Wusel* app. The lever there is each domain's `displayName`, set when the agent
+registers it; the product-name trick above is only needed to separate two whole
+*apps* (dev vs. release), not two accounts within one app. Multi-account
+registration is not wired on the macOS agent yet (it registers the one `default`
+domain from the Info.plist), so the exact multi-domain presentation is to be
+confirmed when that lands.
+
 == GNOME / Nautilus
 
 A native C `libnautilus-extension` module in `integration/nautilus/` (source +
@@ -336,12 +373,17 @@ installed into the hicolor theme; which emblem means what is listed in
 xref:reference/file-states.adoc[File states].
 
 Emblem refresh (live, no F5): a menu pin/unpin re-reads the file when the command
-finishes (`invalidate_extension_info`). A *background* hydration (opening a file →
-cached) is pushed by the daemon: it emits a D-Bus signal
-`at.itbh.Wusel.FileChanged(path)`, which the extension subscribes to and turns
-into the same re-read. Both also re-read the folders above the changed file that
-Nautilus is showing — a folder's emblem summarises what is below it — on a
-slower timer. The daemon reaches the session bus even when started over
+finishes (`invalidate_extension_info`). Every change the daemon makes in the
+background is pushed: a hydration (opening a file → cached), an eviction, a save
+committing (→ uploading), and the end of its upload — landed, or parked as a
+sync error. For each it emits a D-Bus signal `at.itbh.Wusel.FileChanged(path)`,
+which the extension subscribes to and turns into the same re-read. The extension
+caches every answer until that signal names the path, for as long as the
+Nautilus process lives — which outlives its windows — so a change the daemon
+leaves unannounced keeps its old emblem until Nautilus quits. Both kinds of
+refresh also re-read the folders above the changed file that Nautilus is
+showing — a folder's emblem summarises what is below it — on a slower timer.
+The daemon reaches the session bus even when started over
 SSH (it falls back to `$XDG_RUNTIME_DIR/bus`).
 
 [NOTE]

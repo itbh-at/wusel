@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Web links and in-place update over the socket — the `weburl` and `update`
 //! ops behind a file manager's "Open in Nextcloud" / "Copy internal link" /

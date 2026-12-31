@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Shared plumbing for the podman-*.sh scripts: figure out where the podman VM
 # can see the repo. Sourced after REPO is set; call `resolve_work`, which sets
