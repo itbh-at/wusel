@@ -244,8 +244,8 @@ impl WebDavClient {
     /// `None` if it does not exist (404). Absent is an answer, not an error: the
     /// caller uses it to tell "not there" from a transient failure it must retry.
     ///
-    /// The size is what makes a chunked upload's success checkable independently
-    /// of the MOVE's status code — see the completion check in
+    /// The two are the first look at whether a chunked upload landed whatever the
+    /// MOVE's status code says — see the completion check in
     /// [`put_chunked`](Self::put_chunked).
     pub async fn remote_meta(&self, path: &str) -> Result<Option<(u64, String)>> {
         const BODY: &str = r#"<?xml version="1.0"?>
@@ -393,6 +393,24 @@ impl WebDavClient {
         Ok(resp.error_for_status()?)
     }
 
+    /// Whether the server's content at `path` is byte for byte the file `local`.
+    ///
+    /// Streamed and compared chunk by chunk, since a large file must not be held
+    /// in memory just to be compared. Callers match the sizes first.
+    pub async fn has_content_of(&self, path: &str, local: &Path) -> Result<bool> {
+        let mut file = std::fs::File::open(local)?;
+        let mut resp = self.get_streaming(path).await?;
+        let mut mine = Vec::new();
+        while let Some(theirs) = resp.chunk().await? {
+            mine.resize(theirs.len(), 0);
+            if file.read_exact(&mut mine).is_err() || mine[..] != theirs[..] {
+                return Ok(false);
+            }
+        }
+        // Their bytes ended; ours must end in the same place.
+        Ok(file.read(&mut [0u8; 1])? == 0)
+    }
+
     /// Full-file `GET` that also reports the version it served.
     ///
     /// Separate from [`get`](Self::get) because only one caller needs it: the
@@ -529,15 +547,13 @@ impl WebDavClient {
     /// marker to the target to assemble it. Streams from `source`, so only one
     /// chunk is ever in memory.
     ///
-    /// Unlike a plain PUT, the precondition is enforced with a pre-flight
-    /// PROPFIND rather than a conditional header on the MOVE: Nextcloud's
-    /// chunked-assembly MOVE does *not* honour `If-Match`/`If-None-Match`
-    /// reliably — it answers even a correct `If-Match` with 412 (it appears to
-    /// test the assembly marker, not the destination) — which the engine then
-    /// reads as a conflict and floods the directory with "conflicted copy"
-    /// files. So check the destination's current ETag ourselves, then assemble
-    /// unconditionally. The window between the check and the MOVE is a race we
-    /// accept: the same last-writer-wins a VFS has anyway.
+    /// The server checks the precondition when it assembles the file: the transfer
+    /// can take minutes, and a version saved meanwhile must not be overwritten.
+    /// `If-Match` cannot do that — Nextcloud evaluates it against the assembly
+    /// marker, so even a correct one is answered with 412 — but other headers
+    /// speak about the destination, see [`guard_destination`]. The pre-flight
+    /// PROPFIND is an early exit, so that a conflict which already exists does not
+    /// cost the whole transfer first.
     pub async fn put_chunked(
         &self,
         target: &str,
@@ -551,18 +567,24 @@ impl WebDavClient {
         // Pre-flight precondition check (see the note above). A transient
         // PROPFIND failure propagates as an error so the upload is retried, not
         // mistaken for a conflict.
-        match pre {
-            Precondition::MustNotExist => {
-                if self.etag_of(target).await?.is_some() {
+        //
+        // The assembly then asserts what was seen here. With an unknown base that
+        // is more than the caller could say, and it protects a version that
+        // arrives during the transfer. A target that is gone although the caller
+        // knew a version of it is created again.
+        let guard = match (pre, self.remote_meta(target).await?) {
+            (_, None) => Precondition::MustNotExist,
+            (Precondition::MustNotExist, Some(_)) => return Ok(PutResult::Conflict),
+            (Precondition::Match(expected), Some((_, current))) => {
+                if !current.is_empty() && current != *expected {
                     return Ok(PutResult::Conflict);
                 }
+                pre.clone()
             }
-            Precondition::Match(expected) => match self.etag_of(target).await? {
-                Some(current) if &current != expected => return Ok(PutResult::Conflict),
-                _ => {}
-            },
-            Precondition::Unconditional => {}
-        }
+            (Precondition::Unconditional, Some((_, current))) => {
+                Precondition::for_upload(&current, true)
+            }
+        };
 
         let id = format!("wusel-{}-{}", std::process::id(), unique_suffix());
 
@@ -579,18 +601,15 @@ impl WebDavClient {
         .error_for_status()?;
 
         let outcome = self
-            .upload_chunks_and_assemble(&id, target, source, total, mtime)
+            .upload_chunks_and_assemble(&id, target, source, total, &guard, mtime)
             .await;
         // A successful MOVE consumes the upload collection server-side. On every
         // other outcome — a failed chunk PUT, a failed MOVE, or a 412 — the
         // collection and its chunks would otherwise linger on the server forever
-        // (invisible to the user, but counted against the quota). Delete it
-        // best-effort: its own failure is only logged, because the caller must
-        // see the *original* outcome, not the cleanup's.
+        // (invisible to the user, but counted against the quota). An upload that
+        // counts as landed despite a failed MOVE has cleaned up already.
         if !matches!(outcome, Ok(PutResult::Uploaded(_))) {
-            if let Err(e) = self.delete_upload_collection(&id).await {
-                tracing::debug!(%e, upload_id = %id, "could not clean up the upload collection");
-            }
+            self.discard_upload_collection(&id).await;
         }
         outcome
     }
@@ -604,6 +623,7 @@ impl WebDavClient {
         target: &str,
         source: &Path,
         total: u64,
+        guard: &Precondition,
         mtime: Option<i64>,
     ) -> Result<PutResult> {
         // 2. PUT each chunk (read locally, so RAM stays at one chunk).
@@ -627,10 +647,8 @@ impl WebDavClient {
             offset += n as u64;
         }
 
-        // 3. MOVE the assembly marker to the destination — unconditionally. The
-        // precondition was already enforced by the pre-flight PROPFIND in
-        // `put_chunked`; a conditional header here is not honoured (it 412s even
-        // when correct), which is the whole reason for this design.
+        // 3. MOVE the assembly marker to the destination, on the condition that
+        // the destination is still what `guard` says.
         let dest = self.url_for(target, false)?;
         let mut req = self
             .http
@@ -641,6 +659,7 @@ impl WebDavClient {
             .basic_auth(&self.login_name, Some(&self.app_password))
             .header("Destination", dest.as_str())
             .header("OC-Total-Length", total.to_string());
+        req = guard_destination(req, &dest, guard);
         if let Some(m) = mtime {
             req = req.header("X-OC-Mtime", m.to_string());
         }
@@ -653,35 +672,64 @@ impl WebDavClient {
         // would park a file that actually landed (a red "sync error" on a file
         // the user can see on the server) and, on the next attempt, spawn a
         // "conflicted copy" because the pre-flight now finds it there. So if the
-        // MOVE did not cleanly succeed, ask the server whether the target now
-        // exists at the full expected size before deciding it failed.
+        // MOVE did not cleanly succeed, look at what the target holds now. The
+        // size proves nothing: an edit can keep it, and somebody else's version
+        // can have it too. Only a version that was not there before and has our
+        // bytes is our upload. If the server cannot be asked, that error is
+        // returned: the upload may have landed, so it must not count as refused.
         let clean = matches!(&moved, Ok(r) if r.status().is_success());
         if !clean {
-            if let Ok(Some((size, etag))) = self.remote_meta(target).await {
-                if size == total {
+            let there = self.remote_meta(target).await?;
+            let gone = there.is_none();
+            if let Some((size, etag)) = there {
+                let unchanged = matches!(guard, Precondition::Match(before) if *before == etag);
+                if size == total && !unchanged && self.has_content_of(target, source).await? {
                     tracing::debug!(
                         %target,
                         bytes = total,
                         "chunked MOVE reported an error, but the file assembled in \
                          full — treating as uploaded (a proxy likely mangled the MOVE)"
                     );
+                    // The bytes can be from an earlier attempt that was assembled
+                    // late; this MOVE was refused then and consumed nothing.
+                    self.discard_upload_collection(id).await;
                     return Ok(PutResult::Uploaded(Some(etag).filter(|e| !e.is_empty())));
                 }
             }
-            // Not there, or short: the failure was real. Surface it.
-            moved?.error_for_status()?;
+            // The target is not what `guard` says. sabre/dav answers `If` on a
+            // missing resource with 404 instead of 412; a 404 with the target in
+            // place is about the upload collection.
+            let moved = moved?;
+            let refused = match moved.status() {
+                reqwest::StatusCode::PRECONDITION_FAILED => true,
+                reqwest::StatusCode::NOT_FOUND => gone && matches!(guard, Precondition::Match(_)),
+                _ => false,
+            };
+            if refused {
+                return Ok(PutResult::Conflict);
+            }
+            // The failure was real. Surface it.
+            moved.error_for_status()?;
         }
         // Clean MOVE. The MOVE's own ETag header is unreliable on Nextcloud, so
-        // read the assembled file's real ETag — it becomes the base for the next
-        // conditional upload's pre-flight check. If that read fails, record none:
-        // the next upload then treats the base as unknown and uploads
-        // unconditionally rather than on a stale, wrong ETag.
+        // read the assembled file's real ETag — it becomes the base the next
+        // upload asserts. If that read fails, record none: an unknown base is
+        // better than a stale, wrong ETag, which would make the next save a
+        // conflict.
         let etag = self.etag_of(target).await.unwrap_or(None);
         Ok(PutResult::Uploaded(etag))
     }
 
-    /// Best-effort DELETE of an abandoned upload collection (see
-    /// [`put_chunked`](Self::put_chunked)).
+    /// Best-effort removal of an upload collection no MOVE consumed (see
+    /// [`put_chunked`](Self::put_chunked)). A failure is only logged, because the
+    /// caller must see the upload's outcome, not the cleanup's; a 404 just means
+    /// that the MOVE consumed it after all.
+    async fn discard_upload_collection(&self, id: &str) {
+        if let Err(e) = self.delete_upload_collection(id).await {
+            tracing::debug!(%e, upload_id = %id, "could not clean up the upload collection");
+        }
+    }
+
     async fn delete_upload_collection(&self, id: &str) -> Result<()> {
         self.send(
             self.http
@@ -738,14 +786,17 @@ pub enum PutResult {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Precondition {
     /// A create: nothing exists server-side yet (the node has no file id). Sends
-    /// `If-None-Match: *`; a 412 means someone created the same name on the
-    /// server first, which we must not silently clobber.
+    /// `If-None-Match: *` (`Overwrite: F` when assembling chunks); a 412 means
+    /// someone created the same name on the server first, which we must not
+    /// silently clobber.
     MustNotExist,
-    /// A known base version. Sends `If-Match: "<etag>"`; a 412 is the
-    /// lost-update signal — the file changed under us.
+    /// A known base version. Sends `If-Match: "<etag>"` (`If` with the target's
+    /// URL when assembling chunks); a 412 is the lost-update signal — the file
+    /// changed under us.
     Match(String),
     /// The file exists server-side, but we do not know its ETag. Neither
-    /// precondition would be *true*, so we send none.
+    /// precondition would be *true*, so we send none. (A chunked upload looks the
+    /// ETag up first and asserts that one.)
     ///
     /// This deliberately trades lost-update protection for not corrupting every
     /// save: the alternative — a precondition we know to be wrong — does not
@@ -808,13 +859,33 @@ fn is_transient(e: &reqwest::Error) -> bool {
     (e.is_request() || e.is_connect()) && !e.is_timeout()
 }
 
-/// Attach the shared upload precondition. One helper so the plain PUT and the
-/// chunked upload's final MOVE cannot drift apart in their conflict semantics.
+/// Attach a plain PUT's precondition.
 fn apply_precondition(req: reqwest::RequestBuilder, pre: &Precondition) -> reqwest::RequestBuilder {
     match pre {
         Precondition::MustNotExist => req.header(reqwest::header::IF_NONE_MATCH, "*"),
         Precondition::Match(etag) => req.header(reqwest::header::IF_MATCH, format!("\"{etag}\"")),
         // No header at all — see the variant's docs for the tradeoff.
+        Precondition::Unconditional => req,
+    }
+}
+
+/// Attach a precondition about a MOVE's **destination** `dest` — the counterpart
+/// of [`apply_precondition`], whose headers speak about the request URL. Two
+/// WebDAV headers (RFC 4918 §10.4 and §10.6) speak about the destination:
+///
+/// * `Overwrite: F` — it must not exist (else 412).
+/// * `If: <dest> (["etag"])` — it must be at this version (else 412, or 404 if it
+///   is gone). sabre/dav does not recognise the URL without the blank after `>`.
+///   The URL is the very string of the `Destination` header, so the server cannot
+///   resolve the two differently.
+fn guard_destination(
+    req: reqwest::RequestBuilder,
+    dest: &Url,
+    pre: &Precondition,
+) -> reqwest::RequestBuilder {
+    match pre {
+        Precondition::MustNotExist => req.header("Overwrite", "F"),
+        Precondition::Match(etag) => req.header("If", format!("<{dest}> ([\"{etag}\"])")),
         Precondition::Unconditional => req,
     }
 }

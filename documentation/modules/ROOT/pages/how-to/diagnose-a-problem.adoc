@@ -353,8 +353,9 @@ server, the proxy checks.
 wusel already tolerates the most common proxy misbehaviour on its own: if the
 assembling `MOVE` returns an error (a proxy timeout surfaced as 403/5xx, or a
 WAF) but the file *did* assemble in full, the upload is counted as the success it
-is — no sync-error emblem, no conflicted copy. The switches below are for when
-uploads still fail or crawl.
+is — no sync-error emblem, no conflicted copy. To be sure, it reads the file back
+and compares it, so behind such a proxy each large upload is also downloaded once.
+The switches below are for when uploads still fail or crawl.
 
 === Client side (no server access needed)
 

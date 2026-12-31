@@ -26,6 +26,15 @@
 //! * `*.fail-perm` — every `PUT` to it is refused permanently (`403`).
 //! * `.proxy-403` in a chunked upload's target — the file is assembled, but the
 //!   assembly `MOVE` is answered `403`, as a reverse proxy that mangles it would.
+//! * `.refuse-move.` in a chunked upload's target — the assembly `MOVE` is
+//!   answered `403` and nothing is assembled.
+//! * `.raced-save.` in a chunked upload's target — another client saves a
+//!   version of the same size there right before the assembly `MOVE` is
+//!   evaluated, which no check made before the upload can see.
+//! * `.raced-delete.` in a chunked upload's target — likewise, but the target is
+//!   deleted.
+//! * `*.locked-once.*` — the first `PUT` to it, or the first assembly `MOVE`
+//!   onto it, answers `423`.
 //!
 //! Everything is hand-rolled on `tokio` — no HTTP framework, no XML crate, no
 //! percent-coding crate. It is a mock: the correctness bar is "the `wusel-core`
@@ -73,10 +82,10 @@ struct Config {
     /// Test-only fault injection: `*.lost-once.*` paths whose first `PUT` has
     /// already landed-and-failed (see `put`).
     lost_once: Arc<Mutex<HashSet<String>>>,
-    /// Test-only fault injection: `*.locked-once.*` paths whose first `PUT` has
-    /// already been refused with `423 Locked` — the lock then "clears", so the
-    /// retry lands. Lets a test assert the client marks it `locked` and retries
-    /// to a clean landing rather than parking it (see `put`).
+    /// Test-only fault injection: `*.locked-once.*` paths whose first `PUT` or
+    /// assembly `MOVE` has already been refused with `423 Locked` — the lock then
+    /// "clears", so the retry lands. Lets a test assert the client marks it
+    /// `locked` and retries to a clean landing rather than parking it (see `put`).
     locked_once: Arc<Mutex<HashSet<String>>>,
     /// Test-only fault injection: `*.relist-fails` directories that received a
     /// `PUT` or `MKCOL` and whose next Depth-1 listing therefore fails.
@@ -212,11 +221,16 @@ struct Request {
     body: Vec<u8>,
     /// The `Destination` header (for `MOVE`), verbatim.
     destination: Option<String>,
-    /// The `If-Match` header (for conditional `PUT`/`MOVE`), verbatim (quoted).
+    /// The `If-Match` header (for a conditional `PUT`), verbatim (quoted).
     if_match: Option<String>,
-    /// The `If-None-Match` header (for conditional `PUT`/`MOVE`), verbatim.
+    /// The `If-None-Match` header (for a conditional `PUT`), verbatim.
     /// Almost always `*` from our client ("the target must not exist yet").
     if_none_match: Option<String>,
+    /// The WebDAV `If` header (RFC 4918 §10.4), verbatim. Unlike `If-Match` it
+    /// names the resource it speaks about, so it can guard a `MOVE`'s target.
+    if_header: Option<String>,
+    /// `Overwrite: F` was sent: a `MOVE` must not replace an existing target.
+    no_overwrite: bool,
     /// Path under the chunked-upload endpoint, if the target is there.
     upload_rel: Option<String>,
     /// The `X-OC-Mtime` header (unix seconds) to stamp the written file with.
@@ -358,12 +372,19 @@ async fn handle_upload(
             }
         }
         "MOVE" => assemble_upload(stream, cfg, req, upload_rel).await,
+        "DELETE" => delete(stream, &staged).await,
         _ => respond(stream, "405 Method Not Allowed", "text/plain", &[], b"nope").await,
     }
 }
 
 /// MOVE `<id>/.file` → concatenate the chunks (sorted by their offset names) into
-/// the destination file. Honours `If-Match` on the destination.
+/// the destination file.
+///
+/// Its conditional headers behave as on a real Nextcloud: `If-Match` and
+/// `If-None-Match` are evaluated against the *request* URL — the marker, whose
+/// ETag no client knows — so the destination's ETag there always gets a `412`.
+/// What guards the destination is `Overwrite: F` and `If` (see
+/// [`destination_guard`]).
 async fn assemble_upload(
     stream: &mut TcpStream,
     cfg: &Config,
@@ -393,19 +414,6 @@ async fn assemble_upload(
     }
     let dest = cfg.root.join(&dest_rel);
 
-    // Conditional headers apply to the *destination* — the resource the MOVE
-    // actually creates or replaces — not to the assembly marker.
-    if !precondition_ok(req, &dest) {
-        return respond(
-            stream,
-            "412 Precondition Failed",
-            "text/plain",
-            &[],
-            b"conflict",
-        )
-        .await;
-    }
-
     // Collect chunk names (all but the marker) and sort — offset-padded → in
     // order. An unreadable staging dir (no MKCOL happened, or it got wiped)
     // means there is nothing to assemble — propagate instead of quietly
@@ -419,6 +427,44 @@ async fn assemble_upload(
         Err(e) => return respond_io_error(stream, &e).await,
     };
     chunks.sort();
+
+    // Test-only fault injection: another client gets there first.
+    if dest_rel.contains(".raced-save.") {
+        let size: u64 = chunks
+            .iter()
+            .filter_map(|c| std::fs::metadata(c).ok())
+            .map(|m| m.len())
+            .sum();
+        if let Err(e) = std::fs::write(&dest, vec![RACED_BYTE; size as usize]) {
+            return respond_io_error(stream, &e).await;
+        }
+    } else if dest_rel.contains(".raced-delete.") {
+        let _ = std::fs::remove_file(&dest);
+    }
+    // Test-only fault injection: refused on the way, before the server looks.
+    if dest_rel.contains(".refuse-move.") {
+        return respond(stream, "403 Forbidden", "text/plain", &[], b"refused").await;
+    }
+
+    let marker_ok = req.if_match.as_deref().is_none_or(|v| v == "*")
+        && req.if_none_match.as_deref() != Some("*");
+    let guard = if marker_ok {
+        destination_guard(cfg, req, &dest)
+    } else {
+        Err("412 Precondition Failed")
+    };
+    if let Err(status) = guard {
+        return respond(stream, status, "text/plain", &[], b"refused").await;
+    }
+    if dest_rel.contains(".locked-once.")
+        && cfg
+            .locked_once
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(dest_rel.clone())
+    {
+        return respond(stream, "423 Locked", "text/plain", &[], b"locked").await;
+    }
 
     // Concatenate the chunks into the destination, propagating every I/O error
     // (a full disk here must be a 500, not a silently truncated file). The
@@ -461,11 +507,44 @@ async fn assemble_upload(
     .await
 }
 
-/// Evaluate the conditional request headers of a `PUT`/`MOVE` against `target`'s
-/// current state. `false` means the request must be refused with `412
-/// Precondition Failed`. Both upload paths (the plain `PUT` and the chunked
-/// upload's assembling `MOVE`) share this, so their conflict semantics cannot
-/// drift apart — mirroring the single `apply_precondition` on the client side.
+/// What the other client's version consists of in an injected race
+/// (`.raced-save.`).
+pub const RACED_BYTE: u8 = b'#';
+
+/// Evaluate the two headers that guard a `MOVE`'s destination, in sabre/dav's
+/// order: `If`, then `Overwrite: F`. `Err` carries the status to refuse with.
+///
+/// Only the form of `If` our client needs is understood — `<url> (["etag"])` —
+/// and anything else is a `400`, so a malformed header fails a test instead of
+/// passing as "no condition". The blank after `>` is required: without it sabre
+/// does not see the URL and applies the condition to the request URL.
+fn destination_guard(cfg: &Config, req: &Request, dest: &Path) -> Result<(), &'static str> {
+    if let Some(value) = &req.if_header {
+        let parsed = value
+            .strip_prefix('<')
+            .and_then(|v| v.split_once("> (["))
+            .and_then(|(url, rest)| Some((dest_rel(cfg, url)?, rest.strip_suffix("])")?)));
+        let Some((rel, etag)) = parsed.filter(|(rel, _)| !rel_is_unsafe(rel)) else {
+            return Err("400 Bad Request");
+        };
+        match std::fs::metadata(cfg.root.join(rel)) {
+            // sabre looks the resource up to compare its ETag, so a missing one
+            // is a plain 404 rather than a failed precondition.
+            Err(_) => return Err("404 Not Found"),
+            Ok(m) if format!("\"{}\"", etag_for(&m)) != etag => {
+                return Err("412 Precondition Failed")
+            }
+            Ok(_) => {}
+        }
+    }
+    if req.no_overwrite && dest.exists() {
+        return Err("412 Precondition Failed");
+    }
+    Ok(())
+}
+
+/// Evaluate `If-Match`/`If-None-Match` against `target`'s current state. `false`
+/// means the request must be refused with `412 Precondition Failed`.
 ///
 /// Per RFC 9110 §13.1.1–13.1.2, evaluated in the order the RFC prescribes
 /// (`If-Match` before `If-None-Match`; the result is the same either way here,
@@ -779,6 +858,8 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
     let mut destination = None;
     let mut if_match = None;
     let mut if_none_match = None;
+    let mut if_header = None;
+    let mut no_overwrite = false;
     let mut oc_mtime = None;
     for line in lines {
         let Some((name, value)) = line.split_once(':') else {
@@ -792,6 +873,8 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
             "destination" => destination = Some(value.to_string()),
             "if-match" => if_match = Some(value.to_string()),
             "if-none-match" => if_none_match = Some(value.to_string()),
+            "if" => if_header = Some(value.to_string()),
+            "overwrite" => no_overwrite = value.eq_ignore_ascii_case("f"),
             "x-oc-mtime" => oc_mtime = value.parse().ok(),
             _ => {}
         }
@@ -829,6 +912,8 @@ async fn read_request(stream: &mut TcpStream, cfg: &Config) -> std::io::Result<O
         destination,
         if_match,
         if_none_match,
+        if_header,
+        no_overwrite,
         upload_rel,
         oc_mtime,
     }))
@@ -1359,6 +1444,8 @@ mod tests {
             destination: None,
             if_match: if_match.map(str::to_string),
             if_none_match: if_none_match.map(str::to_string),
+            if_header: None,
+            no_overwrite: false,
             upload_rel: None,
             oc_mtime: None,
         }
