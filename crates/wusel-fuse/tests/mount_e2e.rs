@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Real FUSE mount end-to-end: mount `wusel` (engine + FUSE) against the
 //! in-process `wusel-mock` WebDAV server and drive it through the kernel — `ls`,

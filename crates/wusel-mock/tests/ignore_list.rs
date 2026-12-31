@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for the ignore list: an ephemeral editor/OS file (matched by an
 //! ignore pattern) is kept purely local — it never reaches the server — yet is

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! What happens when a request arrives for an object that is already busy.
 //!

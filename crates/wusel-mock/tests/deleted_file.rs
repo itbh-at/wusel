@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end: a file deleted on the server while our cache still lists it. A
 //! read must not be a hard error storm — it returns `NotFound` (mapped to ESTALE

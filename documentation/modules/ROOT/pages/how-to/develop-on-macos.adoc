@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Develop on macOS
@@ -57,7 +57,34 @@ reached the server** — only possible while an upload is failing. If in doubt, 
 
 TIP: Running the build straight from Xcode (`⌘R`) rather than an installed
 login-item app? Logging out will not relaunch it — press `⌘R` (or relaunch Wusel)
-to consume the marker.
+to consume the marker. The dev build's marker is `~/.config/wusel.debug/reset-domain`,
+not `~/.config/wusel/` — see the next section for why.
+
+== Run the dev build beside the installed release
+
+The Xcode `⌘R` build and the installed Developer-ID release coexist on one machine
+— you do not uninstall one to work on the other. The Debug configuration forks
+every identifier so the two never collide:
+
+* It mounts as *Wusel (Dev)* under *Locations* in Finder, beside *Wusel*, with its
+  own File Provider domain, App Group and IPC socket. The sidebar name comes from
+  the `.app` *product name* (`Wusel (Dev).app`), not the domain or display name —
+  see xref:explanation/desktop-integration.adoc[Desktop integration] for why that
+  is the only lever that works.
+* Its engine uses a separate state tree — `~/.config/wusel.debug/`,
+  `~/.local/state/wusel.debug/`, `~/.cache/wusel.debug/` — so the two `wusel serve`
+  processes never share a `state.sqlite`. They can run at the same time.
+
+The fork is driven by `WUSEL_INSTANCE=debug`, which the Debug build's agent passes
+to `wusel serve` (the Release build sets nothing and uses the plain `wusel` dirs).
+The dev engine is a fresh install: *log in once for it*, and set the same variable
+for any CLI command you want to act on the dev instance rather than the release:
+
+[source,sh]
+----
+WUSEL_INSTANCE=debug wusel login https://cloud.example.org
+WUSEL_INSTANCE=debug wusel status
+----
 
 == What works natively
 

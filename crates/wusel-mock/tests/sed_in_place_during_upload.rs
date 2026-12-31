@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `sed -i`, and every other write-temporary-then-rename save: the new content
 //! goes into a fresh temporary, which is closed and then renamed onto the file.

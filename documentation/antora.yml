@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Antora component descriptor. This file marks `documentation/` as the
 # documentation component. The playbook (antora-playbook.yml) and the UI bundle

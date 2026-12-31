@@ -133,7 +133,13 @@ XDG paths by hand instead of adding the `dirs` crate.)
   merging. The `.githooks/pre-push` hook (`mise run setup-hooks`) runs that gate
   except `build-fuse`, plus `fuse-test`, which builds, tests and lints wusel-fuse
   in the container the host checks cannot — before a feature branch is pushed, so
-  a break is caught before review rather than after.
+  a break is caught before review rather than after. The hook is **path-aware**:
+  `fmt-check`/`headers-check` always run, `shellcheck` when a shell script
+  changed, and the expensive Rust steps (`clippy`, `check`, `test`, `fuse-test`)
+  only when a Rust-relevant path changed (`crates/**`, `Cargo.*`, `mise.toml`,
+  `scripts/**`, `.githooks/**`, …) — so a docs- or macOS-only push skips the
+  container. It fails safe: if the changed set cannot be determined it runs
+  everything, and `WUSEL_PREPUSH_ALL=1 git push` forces the full gate.
 
 ## Project plans & decisions
 

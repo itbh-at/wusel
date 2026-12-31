@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! A measurement, not a feature test: **when a process blocked in `read()` is
 //! killed, does the kernel deliver `FLUSH`/`RELEASE` while our read reply is

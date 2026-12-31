@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Pins are the user's intent, so they must outlive everything that is merely a
 //! copy of the server: the state database, the blobs, the whole cache

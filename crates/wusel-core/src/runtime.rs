@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The execution substrate: the deciding thread, and the pools it hands work to.
 //!
@@ -39,9 +39,8 @@ use wusel_fsm::{
 use crate::content::ContentSource;
 use crate::provider::{
     child_path, read_range_from_scratch, run_conflict_resolution, run_refresh_beside,
-    run_reload_dir, WriteContext,
+    run_reload_dir, FileState, FolderState, Invalidation, WriteContext,
 };
-use crate::provider::{FileState, FolderState};
 
 use crate::state::{NodeRow, StateDb};
 
@@ -325,6 +324,17 @@ pub struct Context {
     /// Whether `flush` returns before the upload (asynchronous write-back, the
     /// default) or waits for it (`[sync] upload = sync`).
     pub async_upload: bool,
+    /// Whether the uploader keeps a **standing retry loop** after its start-up
+    /// reconciliation pass, instead of making the one pass and stopping.
+    ///
+    /// Defaults to [`Self::async_upload`]: asynchronous write-back has owed
+    /// uploads to chase, synchronous write-back normally does not. But a
+    /// synchronous frontend that *parks a row retriably* — the macOS File
+    /// Provider, whose `publish` fails with `locked` on a `423` and leaves the
+    /// record behind — needs the loop too, or nothing revisits that row until the
+    /// process restarts. Such a frontend sets this `true` while keeping
+    /// `async_upload` `false`.
+    pub retry_in_background: bool,
     /// The shareable half of the engine's write path — the WebDAV client, the
     /// runtime, the desktop channel. `None` leaves the network steps unwired,
     /// which is what the substrate-level tests use.
@@ -718,21 +728,32 @@ impl Substrate {
         // owed uploads of its own to chase — `flush` waited for each — yet a
         // *previous* run (or an old database) can still leave stuck rows behind,
         // and nothing else would ever revisit them. So sync mode makes one
-        // start-up reconciliation pass and stops; async mode then stays, retrying
-        // on a growing interval.
-        let run_once = !ctx.async_upload;
+        // start-up reconciliation pass and stops; a mode that keeps the loop then
+        // stays, retrying on a growing interval. `retry_in_background` decides —
+        // it defaults to `async_upload` but a synchronous frontend that parks a
+        // row retriably (a `423`-locked upload on macOS) turns it on so the lock,
+        // once it clears, is picked up without waiting for a restart.
+        let run_once = !ctx.retry_in_background;
         let uploader_shutdown = {
             let (uploader_shutdown, up_rx) = channel::<()>();
             let up_to_fsm = to_fsm.clone();
             let up_db = ctx.db_path.clone();
             let up_scratch = ctx.scratch_dir.clone();
+            let up_announce = ctx.write.as_ref().map(|w| w.invalidations.clone());
             let up_done = done_tx.clone();
             threads.push(
                 std::thread::Builder::new()
                     .name("wusel-uploader".into())
                     .spawn(move || {
                         let _done = up_done;
-                        uploader_loop(&up_to_fsm, &up_db, &up_scratch, run_once, &up_rx);
+                        uploader_loop(
+                            &up_to_fsm,
+                            &up_db,
+                            &up_scratch,
+                            up_announce.as_ref(),
+                            run_once,
+                            &up_rx,
+                        );
                     })
                     .expect("spawn the uploader thread"),
             );
@@ -923,6 +944,8 @@ fn uploader_loop(
     to_fsm: &Sender<Event>,
     db_path: &std::path::Path,
     scratch_dir: &std::path::Path,
+    // Where an upload resolved here is announced, so the emblem follows it.
+    announce: Option<&Sender<Invalidation>>,
     run_once: bool,
     shutdown: &Receiver<()>,
 ) {
@@ -960,9 +983,14 @@ fn uploader_loop(
                 };
                 let mut owed = 0usize;
                 for p in pending {
-                    // `error` records are parked for the user; only `pending`
-                    // (and in-flight, which the decider dedups) are retried.
-                    if !matches!(p.state, crate::state::UploadState::Pending) {
+                    // `error` records are parked for the user; `pending` and
+                    // `locked` are retried (in-flight is deduped by the decider).
+                    // A `locked` record retries so the upload lands by itself once
+                    // the online editor releases the file.
+                    if !matches!(
+                        p.state,
+                        crate::state::UploadState::Pending | crate::state::UploadState::Locked
+                    ) {
                         continue;
                     }
                     // A resumable upload needs its buffer — the durable bytes the
@@ -972,7 +1000,7 @@ fn uploader_loop(
                     // leave the row `pending` forever with nothing to send. Resolve
                     // it instead of nudging the decider into a doomed publish.
                     if !scratch_dir.join(p.object.0.to_string()).exists() {
-                        resolve_lost_buffer(&db, &p);
+                        resolve_lost_buffer(&db, &p, announce);
                         continue;
                     }
                     owed += 1;
@@ -1024,7 +1052,11 @@ fn uploader_loop(
 /// dropped edit is a real failure the user should see, `wusel status` surfaces
 /// it, and a re-save starts a fresh, complete upload. Best-effort — a database
 /// error here just leaves the row for the next pass.
-fn resolve_lost_buffer(db: &StateDb, p: &crate::state::PendingUpload) {
+fn resolve_lost_buffer(
+    db: &StateDb,
+    p: &crate::state::PendingUpload,
+    announce: Option<&Sender<Invalidation>>,
+) {
     let landed = p.base_etag.is_empty()
         && matches!(db.node_by_inode(p.object.0), Ok(Some(n)) if !n.etag.is_empty());
     let done = if landed {
@@ -1039,11 +1071,33 @@ fn resolve_lost_buffer(db: &StateDb, p: &crate::state::PendingUpload) {
         .map(|()| "parked a pending upload whose local bytes are gone")
     };
     match done {
-        Ok(msg) => tracing::info!(object = p.object.0, "uploader: {msg}"),
+        Ok(msg) => {
+            tracing::info!(object = p.object.0, "uploader: {msg}");
+            // Cleared or parked, the file no longer shows "uploading".
+            if let (Some(tx), Ok(Some(node))) = (announce, db.node_by_inode(p.object.0)) {
+                announce_entry(tx, &node);
+            }
+        }
         Err(e) => {
             tracing::debug!(%e, object = p.object.0, "uploader: could not resolve a lost-buffer upload")
         }
     }
+}
+
+/// Tell the file manager that `node`'s emblem is stale.
+///
+/// The Nautilus extension caches each file's state until the daemon names the
+/// path again — across windows, for as long as the Nautilus process lives. So
+/// every change of the state an emblem shows must be announced, the end of an
+/// upload as much as its start, or the old emblem stays for good. Emblem only:
+/// the frontend turns `Entry` into an extension re-read, never a kernel
+/// notification (see the FUSE drain thread).
+fn announce_entry(tx: &Sender<Invalidation>, node: &NodeRow) {
+    let _ = tx.send(Invalidation::Entry {
+        parent: node.parent,
+        name: node.name.clone(),
+        path: node.path.clone(),
+    });
 }
 
 /// Where the decider sends work.
@@ -1642,6 +1696,7 @@ fn job_name(job: &Job) -> &'static str {
         Job::MarkPending { .. } => "mark-pending",
         Job::ClearPending { .. } => "clear-pending",
         Job::SetUploadError { .. } => "set-upload-error",
+        Job::SetUploadLocked { .. } => "set-upload-locked",
     }
 }
 
@@ -1736,22 +1791,21 @@ impl Worker {
         }
         self.db
             .mark_pending_upload(object, &remote_path, base_etag, mtime)?;
-        // Nudge the file manager to re-read this file's emblem, so it shows
-        // "uploading" the moment the save commits — the same Entry the hydrator
-        // and the sync walk emit. Emblem only: the frontend turns Entry into an
-        // extension re-read, never a kernel notification (see the FUSE drain
-        // thread), so it carries none of the storm risk that keeps the kernel
-        // path closed.
+        // Show "uploading" the moment the save commits.
         if let (Some(node), Some(write)) = (node.as_ref(), self.write.as_ref()) {
-            let _ = write
-                .invalidations
-                .send(crate::provider::Invalidation::Entry {
-                    parent: node.parent,
-                    name: node.name.clone(),
-                    path: node.path.clone(),
-                });
+            announce_entry(&write.invalidations, node);
         }
         Ok(())
+    }
+
+    /// [`announce_entry`] for `object`, if this substrate has a frontend to
+    /// tell and the row still exists.
+    fn announce(&self, object: ObjectId) {
+        if let (Some(write), Ok(Some(node))) =
+            (self.write.as_ref(), self.db.node_by_inode(object.0))
+        {
+            announce_entry(&write.invalidations, &node);
+        }
     }
 
     /// Carry out one job for the flow running on `holder`.
@@ -1808,17 +1862,75 @@ impl Worker {
                 Ok(()) => (Completion::Done, Payload::None),
                 Err(e) => failed(job, &e),
             },
-            Job::ClearPending { object } => match self.db.clear_pending_upload(*object) {
-                Ok(()) => (Completion::Done, Payload::None),
-                Err(e) => failed(job, &e),
-            },
+            Job::ClearPending { object } => {
+                // A clean landing that resolves a lock the user was told about
+                // earns the good-news notice — the counterpart to `UploadLocked`.
+                // (A landing through conflict resolution reports itself with
+                // `ConflictCopy` instead, so only the direct clear does this.)
+                let was_locked = matches!(
+                    self.db.pending_upload(*object),
+                    Ok(Some(p)) if p.state == crate::state::UploadState::Locked
+                );
+                match self.db.clear_pending_upload(*object) {
+                    Ok(()) => {
+                        if was_locked {
+                            if let (Some(write), Some(node)) = (
+                                self.write.as_ref(),
+                                self.db.node_by_inode(object.0).ok().flatten(),
+                            ) {
+                                write
+                                    .desktop
+                                    .notify(&crate::desktop::Notice::UploadLockResolved {
+                                        path: node.path,
+                                    });
+                            }
+                        }
+                        (Completion::Done, Payload::None)
+                    }
+                    Err(e) => failed(job, &e),
+                }
+            }
             Job::SetUploadError { object, message } => {
                 match self.db.set_upload_state(
                     *object,
                     crate::state::UploadState::Error,
                     Some(message),
                 ) {
-                    Ok(()) => (Completion::Done, Payload::None),
+                    // Parked for good: the emblem must turn to "sync error".
+                    Ok(()) => {
+                        self.announce(*object);
+                        (Completion::Done, Payload::None)
+                    }
+                    Err(e) => failed(job, &e),
+                }
+            }
+            Job::SetUploadLocked { object, message } => {
+                // Tell the user *once*, when the record first turns `locked` —
+                // not on every retry while the lock persists, which would be
+                // spam. The transition is read from the record's prior state.
+                let was_locked = matches!(
+                    self.db.pending_upload(*object),
+                    Ok(Some(p)) if p.state == crate::state::UploadState::Locked
+                );
+                match self.db.set_upload_state(
+                    *object,
+                    crate::state::UploadState::Locked,
+                    Some(message),
+                ) {
+                    Ok(()) => {
+                        self.announce(*object);
+                        if !was_locked {
+                            if let (Some(write), Some(node)) = (
+                                self.write.as_ref(),
+                                self.db.node_by_inode(object.0).ok().flatten(),
+                            ) {
+                                write.desktop.notify(&crate::desktop::Notice::UploadLocked {
+                                    path: node.path,
+                                });
+                            }
+                        }
+                        (Completion::Done, Payload::None)
+                    }
                     Err(e) => failed(job, &e),
                 }
             }
@@ -1851,10 +1963,23 @@ impl Worker {
                     }
                 }
             }
-            Job::RemoveRows { object } => match self.remove_rows(*object) {
-                Ok(()) => (Completion::Done, Payload::None),
-                Err(e) => failed(job, &e),
-            },
+            Job::RemoveRows { object } => {
+                // Capture the identity before the rows go, so the removal can be
+                // announced *after* it: a frontend re-reads the path on the
+                // announcement and must find it gone (→ a delete), never still
+                // present. Announcing from `DiscardBuffer` one step earlier would
+                // race the removal and could re-assert the vanishing node.
+                let gone = self.db.node_by_inode(object.0).ok().flatten();
+                match self.remove_rows(*object) {
+                    Ok(()) => {
+                        if let (Some(write), Some(node)) = (self.write.as_ref(), gone.as_ref()) {
+                            announce_entry(&write.invalidations, node);
+                        }
+                        (Completion::Done, Payload::None)
+                    }
+                    Err(e) => failed(job, &e),
+                }
+            }
             Job::MoveRows {
                 object,
                 to_parent,
@@ -1914,10 +2039,20 @@ impl Worker {
                     Err(e) => failed(job, &e),
                 }
             }
-            Job::DiscardBuffer { object } => {
+            Job::DiscardBuffer { object, announce } => {
                 // A buffer that is already gone is the outcome we wanted, not an
                 // error — every path here is "make sure it is not there".
                 let _ = std::fs::remove_file(self.buffer_path(*object));
+                // The terminal step of a landed upload: the emblem moves on from
+                // "uploading" or "modified". Announced here rather than at
+                // `ClearPending`, because a state read before this point still
+                // finds the buffer and answers "modified" (see `read_state`). NOT
+                // announced in a delete (`announce == false`) — there `RemoveRows`
+                // follows and announces once the row is gone, so no re-read can
+                // still observe the vanishing node.
+                if *announce {
+                    self.announce(*object);
+                }
                 (Completion::Done, Payload::None)
             }
             Job::BufferSize { object } => match std::fs::metadata(self.buffer_path(*object)) {
@@ -2124,6 +2259,11 @@ impl Worker {
             return Err(crate::Error::NotFound);
         };
         let group_root = node.group_root;
+        // The machine closes a buffer only once its discard has completed, and
+        // a state read runs beside the flow — so it can still be told "open"
+        // for a buffer whose file `DiscardBuffer` already removed, right after
+        // that step announced the change. The file is the earlier truth.
+        let buffered = buffered && self.buffer_path(object).exists();
         match self.state_of_row(&node, buffered)? {
             Some(state) => Ok((Some(state), None, group_root)),
             // An unpinned directory has no content of its own, hence no state.
@@ -2146,6 +2286,7 @@ impl Worker {
         if let Some(p) = self.db.pending_upload(ObjectId(node.inode))? {
             return Ok(Some(match p.state {
                 crate::state::UploadState::Error => FileState::SyncError,
+                crate::state::UploadState::Locked => FileState::Locked,
                 crate::state::UploadState::Pending | crate::state::UploadState::Uploading => {
                     FileState::Uploading
                 }
@@ -2371,6 +2512,14 @@ impl Worker {
         path: &str,
         e: &crate::Error,
     ) -> (Completion, Payload) {
+        // Locked online (423): not a failure and not a dead end — the edit is
+        // safe and will upload once the lock clears. Don't flag the tray as an
+        // error and don't notify here; the record turns `locked` (where the
+        // one-time notice lives) and the uploader retries it.
+        if e.is_locked() {
+            tracing::debug!(%path, "publish blocked by a server lock; will retry when it clears");
+            return (Completion::Failed(Failure::Locked), Payload::None);
+        }
         // The edit is only local now — data at risk — so the tray reflects it.
         desktop.set_status(crate::desktop::Status::Error);
         if e.is_permanent() {
@@ -2614,7 +2763,9 @@ impl Worker {
 
 #[cfg(test)]
 mod tests {
-    use super::{resolve_lost_buffer, uploader_loop, withdraw_write, Event, Metered, Worker};
+    use super::{
+        resolve_lost_buffer, uploader_loop, withdraw_write, Event, Invalidation, Metered, Worker,
+    };
     use crate::desktop::{Desktop, Notice, Status};
     use crate::model::is_writable;
     use crate::state::{StateDb, UploadState, ROOT_INODE};
@@ -2651,7 +2802,7 @@ mod tests {
         let (_shutdown_tx, shutdown_rx) = channel::<()>();
 
         // Must return on its own (no shutdown signalled), having resumed the row.
-        uploader_loop(&to_fsm, &db_path, &scratch, true, &shutdown_rx);
+        uploader_loop(&to_fsm, &db_path, &scratch, None, true, &shutdown_rx);
 
         let ev = from_uploader
             .try_recv()
@@ -2678,12 +2829,17 @@ mod tests {
         db.mark_pending_upload(ObjectId(node.inode), "Invoice.pdf", "", None)
             .unwrap();
         let p = db.pending_upload(ObjectId(node.inode)).unwrap().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
 
-        resolve_lost_buffer(&db, &p);
+        resolve_lost_buffer(&db, &p, Some(&tx));
 
         assert!(
             db.pending_upload(ObjectId(node.inode)).unwrap().is_none(),
             "a create already on the server must be cleared, not left pending"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(Invalidation::Entry { path, .. }) if path == "Invoice.pdf"),
+            "clearing the upload must be announced, or the emblem stays at uploading"
         );
     }
 
@@ -2699,8 +2855,9 @@ mod tests {
         db.mark_pending_upload(ObjectId(node.inode), "Draft.odt", "e1", None)
             .unwrap();
         let p = db.pending_upload(ObjectId(node.inode)).unwrap().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
 
-        resolve_lost_buffer(&db, &p);
+        resolve_lost_buffer(&db, &p, Some(&tx));
 
         let row = db
             .pending_upload(ObjectId(node.inode))
@@ -2709,6 +2866,10 @@ mod tests {
         assert!(
             matches!(row.state, UploadState::Error),
             "an unconfirmable lost-buffer edit must be parked as error"
+        );
+        assert!(
+            matches!(rx.try_recv(), Ok(Invalidation::Entry { path, .. }) if path == "Draft.odt"),
+            "parking the upload must be announced, or the emblem never shows the error"
         );
     }
 
@@ -2724,7 +2885,7 @@ mod tests {
             .unwrap();
         let p = db.pending_upload(ObjectId(node.inode)).unwrap().unwrap();
 
-        resolve_lost_buffer(&db, &p);
+        resolve_lost_buffer(&db, &p, None);
 
         let row = db
             .pending_upload(ObjectId(node.inode))

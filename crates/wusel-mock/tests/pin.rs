@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for pinning: a `Provider` (real engine) against the `wusel-mock`
 //! WebDAV server. Pinning the root crawls the whole tree and hydrates every file

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Local state in SQLite.
 //!
@@ -687,6 +687,13 @@ impl StateDb {
         base_etag: &str,
         mtime: Option<i64>,
     ) -> Result<()> {
+        // A re-mark (a resume of a previous attempt, or a fresh edit) normally
+        // resets the record to `pending`. The one exception is `locked`: it stays
+        // locked until an attempt proves otherwise — the file is still locked, so
+        // the emblem must not flicker to "uploading" on each retry, and the
+        // `locked → cleared` transition is what lets the landing announce it
+        // resolved (see the `ClearPending` handler). A clean landing clears the
+        // whole row; a permanent failure overwrites it with `error`.
         self.conn.execute(
             "INSERT INTO pending_uploads(object_id, remote_path, base_etag, mtime, state, attempts, last_error)
              VALUES (?1, ?2, ?3, ?4, 'pending', 0, NULL)
@@ -694,9 +701,11 @@ impl StateDb {
                  remote_path = excluded.remote_path,
                  base_etag   = excluded.base_etag,
                  mtime       = excluded.mtime,
-                 state       = 'pending',
+                 state       = CASE WHEN pending_uploads.state = 'locked'
+                                    THEN 'locked' ELSE 'pending' END,
                  attempts    = 0,
-                 last_error  = NULL",
+                 last_error  = CASE WHEN pending_uploads.state = 'locked'
+                                    THEN pending_uploads.last_error ELSE NULL END",
             rusqlite::params![object.0 as i64, remote_path, base_etag, mtime],
         )?;
         Ok(())
@@ -928,6 +937,11 @@ pub enum UploadState {
     /// Given up after a *permanent* failure (wrong permissions, a conflict, no
     /// quota); the bytes are still in the buffer, and the user has been told.
     Error,
+    /// Blocked by a server-side lock (`423 Locked` — someone is editing the file
+    /// online). Unlike [`UploadState::Error`] this is **retried**: the lock
+    /// clears when the other session ends. It is a distinct state, not plain
+    /// `Pending`, so every frontend can show "locked" rather than "uploading".
+    Locked,
 }
 
 impl UploadState {
@@ -936,6 +950,7 @@ impl UploadState {
             UploadState::Pending => "pending",
             UploadState::Uploading => "uploading",
             UploadState::Error => "error",
+            UploadState::Locked => "locked",
         }
     }
 
@@ -945,6 +960,7 @@ impl UploadState {
         match s {
             "uploading" => UploadState::Uploading,
             "error" => UploadState::Error,
+            "locked" => UploadState::Locked,
             _ => UploadState::Pending,
         }
     }

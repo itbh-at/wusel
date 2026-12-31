@@ -1,20 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
-import FileProvider
 import Foundation
 
 /// The set of container paths the user has actually opened (Finder called
-/// `enumerateItems` on them), and the reconcile that re-imports them.
+/// `enumerateItems` on them).
 ///
 /// It lives in the shared WuselKit sources (compiled into both targets), not the
-/// extension alone, because two processes need it: the **extension** records
-/// opens and reports live changes only for
-/// these, and reconciles them after a change-log reset; the **agent** reconciles
-/// them again once a lost connection is restored (the reset-time reconcile is
-/// deferred while the server is unreachable, so a reimport never wedges a folder
-/// with a stuck upload error). Both read the same file in the App Group
-/// container (the extension is short-lived); the agent clears it on a domain
+/// extension alone, because both processes read it: the **extension** records
+/// opens and reports live changes only for these folders; the **agent** reads
+/// the same file in the App Group container. The agent clears it on a domain
 /// reset, matching Finder's freshly-emptied replica.
 enum KnownContainers {
     static let filename = "known-containers"
@@ -45,30 +40,5 @@ enum KnownContainers {
             let text = String(data: data, encoding: .utf8)
         else { return [] }
         return Set(text.split(separator: "\n").map(String.init))
-    }
-
-    /// Ask the system to re-import the opened folders so it reconciles their
-    /// contents against the current model. Bounded to the folders the user
-    /// actually opened and never the account root (a root-wide reimport once
-    /// flooded items with "!"); a folder nested under another opened one is
-    /// dropped so each opened subtree is re-scanned once, not repeatedly.
-    ///
-    /// `reimportItems(below:)` is Void-returning and non-throwing; it reports each
-    /// outcome through the completion handler, which is logged via `log`.
-    static func reconcileOpenedFolders(
-        domain: NSFileProviderDomain, log: @escaping (String) -> Void
-    ) {
-        guard let manager = NSFileProviderManager(for: domain) else { return }
-        let opened = snapshot().filter { $0 != "/" }
-        let topmost = opened.filter { path in
-            !opened.contains { other in other != path && path.hasPrefix(other + "/") }
-        }
-        for path in topmost {
-            manager.reimportItems(below: NSFileProviderItemIdentifier(rawValue: path)) { error in
-                if let error = error {
-                    log("reconcile: reimport(\(path)) failed: \(error.localizedDescription)")
-                }
-            }
-        }
     }
 }

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `touch parts/moderation.adoc` under a struggling server must leave one empty
 //! file — not that file plus a "conflicted copy" of it (the field report even

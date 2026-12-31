@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Whole operations walked end to end by handing the machine a scripted
 //! sequence of completions.
@@ -189,7 +189,13 @@ fn a_publish_commits_answers_then_uploads_records_stores_clears_discards() {
     );
 
     let (flow, next) = advance(flow, Completion::Done, &facts);
-    assert_eq!(next, Next::Do(Job::DiscardBuffer { object: OBJ }));
+    assert_eq!(
+        next,
+        Next::Do(Job::DiscardBuffer {
+            object: OBJ,
+            announce: true
+        })
+    );
 
     let (_, next) = advance(flow, Completion::Done, &facts);
     assert_eq!(next, Next::Done);
@@ -299,7 +305,13 @@ fn publishing_an_ignored_file_keeps_its_buffer_and_sends_nothing() {
 #[test]
 fn publishing_a_clean_buffer_discards_it_without_uploading() {
     let (_, next) = start(OBJ, Intent::Publish, REQ, &buffered(false));
-    assert_eq!(next, Next::Do(Job::DiscardBuffer { object: OBJ }));
+    assert_eq!(
+        next,
+        Next::Do(Job::DiscardBuffer {
+            object: OBJ,
+            announce: true
+        })
+    );
 }
 
 #[test]
@@ -308,7 +320,13 @@ fn a_file_unlinked_while_buffered_is_not_resurrected() {
     let (flow, _) = start(OBJ, Intent::Publish, REQ, &facts);
     let gone = Completion::Node(NodeFacts::default());
     let (_, next) = advance(flow, gone, &facts);
-    assert_eq!(next, Next::Do(Job::DiscardBuffer { object: OBJ }));
+    assert_eq!(
+        next,
+        Next::Do(Job::DiscardBuffer {
+            object: OBJ,
+            announce: false
+        })
+    );
 }
 
 // --- preconditions ---------------------------------------------------------

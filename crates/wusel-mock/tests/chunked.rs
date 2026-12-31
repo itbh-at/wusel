@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for chunked upload NG: a file larger than one chunk is uploaded
 //! in parts (MKCOL + PUT chunks + MOVE assemble) and reassembled byte-for-byte

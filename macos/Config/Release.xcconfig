@@ -1,0 +1,13 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
+//
+// Release configuration — the shipped identity. No suffix: the bundle ids, App
+// Group, File Provider domain and display name stay exactly as distributed
+// (`at.itbh.wusel.agent`, `…at.itbh.wusel`, `Wusel`). See Debug.xcconfig for why
+// the Debug build forks these. These match Base's defaults; set explicitly so the
+// release identity is stated, not merely inherited.
+#include "Base.xcconfig"
+
+WUSEL_ID_SUFFIX =
+WUSEL_DISPLAY = Wusel
+WUSEL_INSTANCE =

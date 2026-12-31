@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
- * Copyright 2026 IT Beratung Hermann GmbH
+ * Copyright 2026 IT Beratung Hermann GmbH and contributors
  */
 
 // Per-file status over the wusel status socket — the channel that replaces

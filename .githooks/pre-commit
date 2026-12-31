@@ -1,6 +1,6 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 #
 # Auto-format staged Rust before every commit, so unformatted code never reaches
 # a commit, and therefore never reaches main. rustfmt is not run for you

@@ -1,6 +1,6 @@
 /*
  * SPDX-License-Identifier: Apache-2.0
- * Copyright 2026 IT Beratung Hermann GmbH
+ * Copyright 2026 IT Beratung Hermann GmbH and contributors
  */
 
 // wusel Nautilus extension — per-file emblems for the virtual Nextcloud mount.
@@ -95,6 +95,14 @@ static const char *emblem_for_state(const char *state)
         // Committed, but the upload failed for good — the bytes are safe locally
         // and need the user's attention.
         return "wusel-emblem-sync-error";
+    }
+    if (strcmp(state, "locked") == 0)
+    {
+        // Committed, but the server has the file locked for online editing. The
+        // bytes are safe locally and upload on their own once the lock clears —
+        // a padlock, not the sync-error badge, so it reads as "waiting", not
+        // "failed".
+        return "wusel-emblem-locked";
     }
     return NULL;
 }

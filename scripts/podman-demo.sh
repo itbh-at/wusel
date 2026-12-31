@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Record the wusel screencast the same way the E2E runs: a real Nextcloud and
 # the FUSE dev container on one podman network, wusel built inside, and

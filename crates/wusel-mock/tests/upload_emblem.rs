@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The per-file state a file manager draws an emblem from follows the async
 //! upload: a committed change on its way to the server reads `Uploading`, and

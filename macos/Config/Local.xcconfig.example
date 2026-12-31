@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 //
 // Template for your own signing. Copy this file to `Local.xcconfig` (same
 // directory) and set your Apple Developer Team ID. `Local.xcconfig` is

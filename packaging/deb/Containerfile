@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Debian build environment for the Wusel .deb. rustc/cargo come from apt, not
 # mise, deliberately — build-deb.sh's own `cargo vendor` step (outside

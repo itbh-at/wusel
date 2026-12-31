@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Change signalling over the socket: a `watch` client is told when the server
 //! changes, which is what lets a File Provider call `signalEnumerator`.

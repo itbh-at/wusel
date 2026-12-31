@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Nextcloud **Login Flow v2** — the recommended, browser-based way
 //! to obtain an app password without ever seeing the real user password.

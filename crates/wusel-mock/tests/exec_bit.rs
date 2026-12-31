@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The executable bit, as the engine keeps it: in the local state, per file,
 //! through the ways a file is created, saved and renamed — and never on the

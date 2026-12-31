@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! FUSE filesystem: a thin adapter that translates kernel callbacks into
 //! [`wusel_core::provider::Provider`] calls. It carries no engine logic of its own —

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Fedora build environment for the Wusel RPM. Matches the target (Fedora), so the
 # binary links against a compatible glibc and rpmbuild is native.

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! User notices over the socket: a `notices` client is pushed a localized notice
 //! whenever the engine reports one, which is what lets the macOS agent post a

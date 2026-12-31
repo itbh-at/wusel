@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The script of a running operation: a straight sequence of steps with
 //! decisions between them, never a graph.
@@ -263,7 +263,13 @@ fn publish_start(object: ObjectId, facts: &Facts) -> (Step, Next) {
         // contract, and every `release` of a read-only handle lands here.
         (Step::PubDiscard, Next::Done)
     } else if !facts.buffer_dirty {
-        (Step::PubDiscard, Next::Do(Job::DiscardBuffer { object }))
+        (
+            Step::PubDiscard,
+            Next::Do(Job::DiscardBuffer {
+                object,
+                announce: true,
+            }),
+        )
     } else {
         (Step::PubNode, Next::Do(Job::ReadNode { object }))
     }
@@ -318,6 +324,21 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
             return (
                 flow,
                 Next::Do(Job::SetUploadError {
+                    object,
+                    message: format!("{f:?}"),
+                }),
+            );
+        }
+        if past_commit && matches!(f, Failure::Locked) {
+            // The file is locked online. Mark the record `locked` — visible, and
+            // *still* retried (the uploader picks a `locked` record up again) —
+            // and keep the buffer. Same terminal step as an error; only the
+            // durable record differs, and it is what drives the retry.
+            let object = flow.object;
+            flow.step = Step::PubError;
+            return (
+                flow,
+                Next::Do(Job::SetUploadLocked {
                     object,
                     message: format!("{f:?}"),
                 }),
@@ -624,7 +645,10 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
                     // Unlinked while the buffer was open — the editor deleted
                     // its own swap file. Drop it; do not resurrect the file.
                     flow.step = Step::PubDiscard;
-                    Next::Do(Job::DiscardBuffer { object })
+                    Next::Do(Job::DiscardBuffer {
+                        object,
+                        announce: false,
+                    })
                 }
             }
             _ => wrong_completion(),
@@ -699,7 +723,10 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
         }
         Step::PubClear => {
             flow.step = Step::PubDiscard;
-            Next::Do(Job::DiscardBuffer { object })
+            Next::Do(Job::DiscardBuffer {
+                object,
+                announce: true,
+            })
         }
         // The failure has been recorded on the pending upload. End the flow —
         // nobody is waiting (flush was answered at the commit) — keeping the
@@ -748,7 +775,10 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
                     // delete — a created-and-deleted temp file costs no
                     // round-trip at all.
                     flow.step = Step::RemBuffer;
-                    Next::Do(Job::DiscardBuffer { object })
+                    Next::Do(Job::DiscardBuffer {
+                        object,
+                        announce: false,
+                    })
                 }
             }
             _ => wrong_completion(),
@@ -757,6 +787,7 @@ pub fn advance(mut flow: Flow, completion: Completion, facts: &Facts) -> (Flow, 
             flow.step = Step::RemBuffer;
             Next::Do(Job::DiscardBuffer {
                 object: flow.carry.node.id,
+                announce: false,
             })
         }
         Step::RemBuffer => {

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Deleting a freshly created file while its first upload is still in flight
 //! must delete it for good. `rm` right after the file was written and closed:

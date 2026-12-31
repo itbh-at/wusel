@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Real FUSE mount end-to-end: `statfs` on the mount must eventually report the
 //! server's *real* storage quota, not the fallback placeholder — the frontend

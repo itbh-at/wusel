@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 //
 // Shared build settings for every target and configuration.
 //
@@ -20,9 +20,27 @@ DEVELOPMENT_TEAM =
 // without the file still compiles (unsigned, via CODE_SIGNING_ALLOWED=NO).
 #include? "Local.xcconfig"
 
-// The App Group the agent and extension share (socket + File Provider document
-// group). On macOS an App Group is <TeamID>.<name>, so it is composed from the
-// local Team ID here — keeping the team-specific value out of the repo while
-// giving both targets and the Info.plist one definition (referenced as
-// $(WUSEL_APP_GROUP)).
-WUSEL_APP_GROUP = $(DEVELOPMENT_TEAM).at.itbh.wusel
+// Per-configuration identity suffix. Empty for Release (the shipped identity);
+// Debug.xcconfig sets `.debug` so a dev build forks every identifier below and
+// coexists with the installed release build. Defaulted here so a configuration
+// that sets nothing still builds with the release identity.
+WUSEL_ID_SUFFIX =
+WUSEL_DISPLAY = Wusel
+
+// Engine state namespace. Empty for Release: the engine uses the plain
+// `~/.config/wusel`, `~/.local/state/wusel`, `~/.cache/wusel` dirs. Debug.xcconfig
+// sets `debug`, so the dev build's `wusel serve` writes to the `wusel.debug` dirs
+// instead and never shares a state DB (or credentials, or cache) with the
+// installed release. Reaches the engine as the `WUSEL_INSTANCE` env var, which the
+// agent sets from the Info.plist `WUSELInstance` key when it spawns `serve`.
+WUSEL_INSTANCE =
+
+// The identifiers, all carrying $(WUSEL_ID_SUFFIX) so Debug and Release never
+// collide over the single File Provider domain. The App Group is <TeamID>.<name>
+// (macOS requires the team prefix), composed from the local Team ID — keeping the
+// team-specific value out of the repo while giving both targets and the Info.plists
+// one definition each ($(WUSEL_APP_GROUP), $(WUSEL_APP_ID), …).
+WUSEL_APP_GROUP = $(DEVELOPMENT_TEAM).at.itbh.wusel$(WUSEL_ID_SUFFIX)
+WUSEL_APP_ID = at.itbh.wusel.agent$(WUSEL_ID_SUFFIX)
+WUSEL_EXT_ID = at.itbh.wusel.agent$(WUSEL_ID_SUFFIX).FileProvider
+WUSEL_DOMAIN_ID = at.itbh.wusel$(WUSEL_ID_SUFFIX).default

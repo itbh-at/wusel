@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! One place to build the HTTP(S) client, so TLS trust is configured exactly
 //! once and applies to everything: WebDAV, OCS, Login, and notify_push (which

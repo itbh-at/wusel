@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! What the mount does with the attributes Nextcloud cannot store — owners,
 //! extended attributes, locks — through a real mount.

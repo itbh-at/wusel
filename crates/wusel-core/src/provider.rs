@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The frontend-agnostic `Provider` facade.
 //!
@@ -456,6 +456,12 @@ pub enum FileState {
     /// conflict, no quota). The bytes are safe locally and the user has been
     /// told; it will not retry on its own.
     SyncError,
+    /// A committed change the server refuses because the file is **locked** for
+    /// online editing (`423 Locked`). The bytes are safe locally and *will*
+    /// upload on their own once the lock clears — distinct from
+    /// [`FileState::Uploading`] (not progressing) and [`FileState::SyncError`]
+    /// (terminal), so a frontend can say "locked", not "syncing" or "failed".
+    Locked,
 }
 
 impl FileState {
@@ -475,7 +481,8 @@ impl FileState {
             | Self::PinnedStale
             | Self::Modified
             | Self::Uploading
-            | Self::SyncError => true,
+            | Self::SyncError
+            | Self::Locked => true,
             Self::OnlineOnly | Self::PinnedPending => false,
         }
     }
@@ -1545,6 +1552,10 @@ impl Provider {
             push_floor_secs: self.push_floor_secs,
             invalidate_after: Arc::clone(&self.invalidate_after),
             async_upload: self.async_upload,
+            // Defaults to `async_upload`; a synchronous frontend that needs the
+            // standing retry loop (the macOS driver, for `423`-locked uploads)
+            // overrides it after taking this context.
+            retry_in_background: self.async_upload,
             write: Some(self.write_context()),
             quota: Some(Arc::new(crate::runtime::QuotaCache::new(
                 self.dav.clone(),

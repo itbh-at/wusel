@@ -1,0 +1,81 @@
+////
+  // SPDX-License-Identifier: Apache-2.0
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
+////
+
+= Run Wusel on macOS
+:description: Install a built Wusel.app and log in the first time, so the Nextcloud mount appears in Finder.
+
+On macOS Wusel is a *File Provider app* — a Finder integration under *Locations*,
+not the Linux FUSE mount. This page takes a *built* `Wusel.app` and gets it
+running and logged in.
+
+[IMPORTANT]
+====
+Building and signing the app is out of scope here, and these docs give **no
+Apple-specific support**. You need a ready `Wusel.app`, distributed as a
+notarized `.dmg`. Producing that DMG — an Apple Developer ID certificate,
+notarization, stapling — is your own responsibility; make sure you can build it
+before you start. If you build it yourself, see
+xref:how-to/develop-on-macos.adoc[Develop on macOS].
+====
+
+== 1. Install the app
+
+Open the `.dmg` and drag *Wusel* onto the *Applications* shortcut in the same
+window, so the app lands in `/Applications`. That is the whole
+install — there is no package and no installer; to remove Wusel later you drag
+`Wusel.app` to the Trash.
+
+== 2. Launch it once
+
+Open `/Applications/Wusel.app` (double-click it in Finder). Gatekeeper validates
+the notarized app on this first launch, and Wusel:
+
+* registers itself as a *login item* and a background agent — there is no Dock
+  icon and no window, that is expected;
+* adds the *Wusel* entry under *Locations* in the Finder sidebar.
+
+The mount is visible but not yet usable: it has no account.
+
+== 3. Log in (first time, from Terminal)
+
+The `wusel` command-line binary ships *inside* the app bundle and is deliberately
+**not** on your `PATH`, so the first login uses its full path. Open *Terminal*
+and run, with your own server URL:
+
+[source,sh]
+----
+/Applications/Wusel.app/Contents/Resources/wusel login https://cloud.example.org
+----
+
+This runs Nextcloud https://docs.nextcloud.com/server/latest/developer_manual/client_apis/LoginFlow/index.html[Login Flow v2]:
+it prints a URL, you approve the grant in your browser, and the credentials are
+stored. Once they are in place the agent picks them up and the *Wusel* mount
+activates in Finder — if Finder still shows it idle, click *Activate*.
+
+That is the one command that needs the full path. Everything after — browsing,
+opening, keeping files offline — is done in Finder.
+
+TIP: If you use the CLI often (status, a second account), alias it:
+`alias wusel='/Applications/Wusel.app/Contents/Resources/wusel'`.
+
+== Updating
+
+Wusel runs as a background agent — no window, no Dock icon, no *Quit* menu — so an
+update is not "quit, then replace". Instead:
+
+. Drag the `Wusel.app` from the newer DMG into `/Applications`. When Finder asks,
+  choose *Replace* — the new version takes the old one's place.
+. *Log out of macOS and back in* — the macOS user session (Apple menu ▸ Log Out),
+  not your Wusel account — or reboot. The login item then starts the new version,
+  which re-registers the Finder mount.
+
+Your account and local state live outside the app bundle, so they survive the
+replacement — no re-login.
+
+TIP: To restart the agent without logging out, quit it from Terminal with
+`killall Wusel` and open `/Applications/Wusel.app` again.
+
+To remove Wusel entirely instead of updating it, drag `Wusel.app` to the Trash.
+

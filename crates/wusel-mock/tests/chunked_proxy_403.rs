@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! A reverse proxy in front of Nextcloud can answer the chunked-assembly MOVE
 //! with an error (a timeout as 403/5xx, or a WAF) while Nextcloud finishes

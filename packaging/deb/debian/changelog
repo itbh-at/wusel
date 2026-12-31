@@ -1,3 +1,16 @@
+wusel (0.6.0) unstable; urgency=medium
+
+  * Show whether an unpinned folder is online-only, partial or cached.
+  * Retry an upload refused with 423 Locked instead of parking it; a new
+    `locked` state shows a padlock emblem, a Finder badge and `LOCKED` in
+    `wusel status`.
+  * Announce the end of an upload and a finished delete to the file manager.
+  * Experimental macOS: app icon; opened folders are no longer reimported
+    after a wake; the root entry offers documentation; a Debug build runs
+    beside the release.
+
+ -- Christoph D. Hermann <christoph.hermann@itbh.at>  Thu, 31 Dec 2026 12:00:00 +0100
+
 wusel (0.5.0) unstable; urgency=medium
 
   * HTTP/2 over TLS; periodic sync polling and a catch-up after every

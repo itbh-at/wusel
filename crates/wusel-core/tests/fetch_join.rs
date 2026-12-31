@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Gate 3: two readers of the same range cost **one** transfer.
 //!
@@ -98,6 +98,7 @@ fn a_second_reader_of_the_same_range_joins_the_transfer_in_flight() {
         push_floor_secs: 2,
         invalidate_after: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };
@@ -209,6 +210,7 @@ fn an_abandoned_fetch_is_answered_with_an_error_and_leaves_no_slot_behind() {
         push_floor_secs: 2,
         invalidate_after: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };

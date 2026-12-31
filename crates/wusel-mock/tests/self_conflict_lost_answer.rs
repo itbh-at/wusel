@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `cat > f` when the answer to the first upload is lost: the new file must end
 //! up holding what was written, not an empty file beside a "conflicted copy".

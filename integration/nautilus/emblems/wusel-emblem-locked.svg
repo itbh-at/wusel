@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" width="16" height="16">
+  <!-- locked: the server refuses the upload because the file is open for online
+       editing (423 Locked). A padlock on amber — not an error (the bytes are
+       safe locally and will upload on their own once the lock clears), so it
+       waits rather than shouts; distinct from the red sync-error and the blue
+       uploading emblems. -->
+  <circle cx="8" cy="8" r="7" fill="#e5a50a"/>
+  <path d="M5.9 7.2V6.0a2.1 2.1 0 0 1 4.2 0v1.2" fill="none" stroke="#ffffff"
+        stroke-width="1.3"/>
+  <rect x="4.9" y="7.2" width="6.2" height="4.6" rx="0.9" fill="#ffffff"/>
+  <circle cx="8" cy="9.2" r="0.9" fill="#e5a50a"/>
+  <path d="M8 9.6V10.8" fill="none" stroke="#e5a50a" stroke-width="1"
+        stroke-linecap="round"/>
+</svg>

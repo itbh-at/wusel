@@ -3,7 +3,7 @@
 #   mise run headers-check  # verify every file has one (hawkeye check) — for CI
 
 inlineHeader = """SPDX-License-Identifier: Apache-2.0
-Copyright 2026 IT Beratung Hermann GmbH"""
+Copyright 2026 IT Beratung Hermann GmbH and contributors"""
 
 # Cover whole directories rather than the handful of extensions that happen to
 # exist today, so a newly added workflow, spec, unit file, C source or install

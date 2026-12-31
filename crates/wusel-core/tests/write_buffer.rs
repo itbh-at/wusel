@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The buffer half of the write path, on the substrate.
 //!
@@ -74,6 +74,7 @@ fn bytes_written_are_read_back_from_the_buffer_not_the_server() {
         push_floor_secs: 2,
         invalidate_after: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };
@@ -137,6 +138,7 @@ fn a_second_write_lands_after_the_first_and_keeps_its_bytes() {
         push_floor_secs: 2,
         invalidate_after: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };

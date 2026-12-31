@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The framed wire protocol — **provisional, a Phase-0 spike**.
 //!
@@ -77,6 +77,9 @@ pub enum SyncState {
     Uploading,
     /// A committed change whose upload failed for good.
     SyncError,
+    /// A committed change blocked by a server-side lock (online editing), kept
+    /// locally and retried until the lock clears.
+    Locked,
 }
 
 impl From<wusel_core::provider::FileState> for SyncState {
@@ -91,6 +94,7 @@ impl From<wusel_core::provider::FileState> for SyncState {
             F::Modified => SyncState::Modified,
             F::Uploading => SyncState::Uploading,
             F::SyncError => SyncState::SyncError,
+            F::Locked => SyncState::Locked,
         }
     }
 }

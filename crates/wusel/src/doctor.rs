@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `wusel doctor` — one command that gathers the diagnostics a support case
 //! needs, so nobody has to be talked through `cat /sys/fs/fuse/…` on the phone.

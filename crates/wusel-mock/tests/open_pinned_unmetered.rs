@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! `open_pinned = "newest-unmetered"` on a metered connection serves the local
 //! copy — the whole chain, from the desktop's metering answer through the cache

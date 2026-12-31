@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Run the Linux-only tests in the container (the FUSE ones need /dev/fuse; the
 # wusel-desktop ones need no session D-Bus, which the container simply has

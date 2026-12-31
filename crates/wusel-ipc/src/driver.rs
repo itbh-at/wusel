@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The synchronous submit-and-wait bridge over the engine's asynchronous
 //! substrate.
@@ -100,6 +100,12 @@ impl Driver {
         // queries status, it does not publish.
         let mut ctx = provider.substrate_context();
         ctx.async_upload = false;
+        // Synchronous publish does not mean "never retry in the background". A
+        // `publish` that fails with `423 Locked` leaves a retriable `locked`
+        // record behind, and with no standing loop nothing would revisit it until
+        // the process restarts — so the lock could clear and the edit still never
+        // upload. Keep the loop so a cleared lock is picked up on its own.
+        ctx.retry_in_background = true;
         let (substrate, answers) = Substrate::start(&ctx, pools)?;
 
         let pending: Arc<Mutex<HashMap<RequestId, Waiter>>> = Arc::new(Mutex::new(HashMap::new()));

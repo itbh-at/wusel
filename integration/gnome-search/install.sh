@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Install the GNOME Shell search provider registration (system-wide → needs
 # root). GNOME Shell then D-Bus-activates `wusel search-provider` on demand,

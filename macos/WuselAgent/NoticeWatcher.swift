@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import FileProvider
 import Foundation
@@ -106,19 +106,18 @@ final class NoticeWatcher: NSObject, UNUserNotificationCenterDelegate {
         }
     }
 
-    /// Act on a notice beyond showing it. When the connection is restored, run
-    /// the reconcile that a change-log reset had to skip while the server was
-    /// unreachable (the extension defers it precisely so a reimport never wedges a
-    /// folder with a stuck upload error): nudge the working set and re-import the
-    /// opened folders, now safely against a reachable server. Keyed on the stable
-    /// notice id, never the translated text.
+    /// Act on a notice beyond showing it. When the connection is restored, nudge
+    /// the working set so the delta stream catches up — the engine re-syncs
+    /// against the server on reconnect and the changes ride the working-set
+    /// channel. Deliberately NOT a reimport: `reimportItems` against a still-
+    /// settling post-wake network is exactly what wedged the opened folders with a
+    /// sticky -1004. Keyed on the stable notice id, never the translated text.
     private func react(toNoticeKind kind: String) {
         guard kind == "connection-restored" else { return }
-        AgentLog.log("notices: connection restored — reconciling opened folders")
+        AgentLog.log("notices: connection restored — nudging the working set")
         if let manager = NSFileProviderManager(for: domain) {
             manager.signalEnumerator(for: .workingSet) { _ in }
         }
-        KnownContainers.reconcileOpenedFolders(domain: domain, log: AgentLog.log)
     }
 
     /// Post one notice as a banner. A fresh identifier each time so notices stack

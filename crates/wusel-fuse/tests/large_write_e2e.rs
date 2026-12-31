@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Reproduction: copy a large file into the mount the way a user does — open,
 //! write it in many kernel-sized chunks, close — and it must reach the server

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end proof of the frontend boundary's **write path**: the real
 //! `wusel-core` engine against an in-process `wusel-mock` server, driven over a

@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # Build + install the native Nautilus extension. No scripting runtime: this
 # produces a single shared object Nautilus loads directly.

@@ -1,24 +1,32 @@
 #!/bin/sh
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 #
-# Run the full gate before a push, so a feature branch is verified locally
-# before it is opened for review. The checks below are CI's gate minus
-# `build-fuse` (the FUSE build of the wusel binary, which the macOS host cannot
-# do and fuse-test does not do), plus the container's `fuse-test`; running them
-# here catches a break at push time rather than later.
+# Run the gate before a push, so a feature branch is verified locally before it
+# is opened for review. GitLab has no server-side CI, so this hook is the one
+# automatic gate before a merge; GitHub Actions runs only on the public mirror,
+# after publish, as a late backstop.
 #
-# It exists because of a whole class of bug the host checks miss: on macOS
-# `mise run clippy` and `check` exclude wusel-fuse (it needs the Linux FUSE
-# driver), so a break in that crate — or in its tests, which the full-workspace
-# clippy compiles — is invisible until a Linux build. `mise run fuse-test`
-# builds and lints wusel-fuse in the podman container, which is the one place
-# that break shows up before the push.
+# The checks mirror CI's gate (same mise tasks, so the two cannot drift) minus
+# `build-fuse` (the FUSE build of the wusel binary the macOS host cannot do),
+# plus the container's `fuse-test`. The latter exists for a class of bug the host
+# checks miss: on macOS `clippy`/`check` exclude wusel-fuse (it needs the Linux
+# FUSE driver), so a break there — or in its tests — is invisible until a Linux
+# build; `fuse-test` builds and lints wusel-fuse in the podman container, the one
+# place that shows up before the push.
+#
+# **Path-aware.** The expensive steps (clippy, check, test, fuse-test — the last
+# builds a container) only verify Rust; a docs/macOS/asset-only push cannot break
+# them, so they run only when a Rust-relevant path changed. The cheap checks
+# (fmt-check, headers-check) always run; shellcheck runs when a shell script
+# changed. **Fail-safe:** when the set of changed files cannot be determined, the
+# whole gate runs. A mis-scoped skip is caught by GitHub CI after publish.
 #
 # Enable once per clone:  mise run setup-hooks   (sets core.hooksPath=.githooks)
 #
-# Escape hatch for work-in-progress you will not merge yet:
-#   WUSEL_SKIP_PREPUSH=1 git push
+# Escape hatches:
+#   WUSEL_SKIP_PREPUSH=1 git push   # skip entirely (WIP you will not merge)
+#   WUSEL_PREPUSH_ALL=1  git push   # force the full gate regardless of paths
 set -eu
 
 if [ "${WUSEL_SKIP_PREPUSH:-}" = "1" ]; then
@@ -34,33 +42,91 @@ case "$remote_url" in
     *github.com*) exit 0 ;;
 esac
 
-# Decide whether this push carries anything worth gating. Git feeds one line per
-# ref on stdin: "<local_ref> <local_sha> <remote_ref> <remote_sha>". A branch
-# deletion has an all-zero local sha and nothing to build; a tag names a tree
-# that was gated when it was a branch. Neither needs the suite.
+# Git feeds one line per ref on stdin: "<local_ref> <local_sha> <remote_ref>
+# <remote_sha>". Walk them to decide (a) whether anything here is worth gating
+# and (b) which files changed, so the heavy steps can be scoped to what they can
+# actually break. A branch deletion has an all-zero local sha and nothing to
+# build; a tag names a tree that was gated when it was a branch.
 zero=0000000000000000000000000000000000000000
 run=0
-while read -r local_ref local_sha _; do
+base_unknown=0
+changed=""
+while read -r local_ref local_sha _ remote_sha; do
     [ -z "$local_ref" ] && continue          # end marker for a delete-only push
     [ "$local_sha" = "$zero" ] && continue    # deleting a remote branch
     case "$local_ref" in refs/tags/*) continue ;; esac
     run=1
+
+    # The base to diff against: the remote tip being updated, or — for a branch
+    # the remote does not have yet — the merge target `origin/main`. Either way,
+    # if it cannot be resolved the gate must not guess what changed.
+    if [ "$remote_sha" = "$zero" ]; then
+        base="$(git rev-parse --verify --quiet origin/main || true)"
+    else
+        base="$remote_sha"
+    fi
+    if [ -n "$base" ] && git cat-file -e "$base" 2>/dev/null; then
+        files="$(git diff --name-only "$base" "$local_sha" 2>/dev/null)" \
+            || { base_unknown=1; continue; }
+        changed="$changed
+$files"
+    else
+        base_unknown=1
+    fi
 done
 [ "$run" -eq 0 ] && exit 0
 
-echo ">> pre-push gate: running the full local gate (host + container) ..." >&2
-echo "   skip with 'WUSEL_SKIP_PREPUSH=1 git push' for WIP you will not merge" >&2
+# Classify the changed paths. `WUSEL_PREPUSH_ALL=1`, or an undeterminable base,
+# forces everything on.
+rust=0
+shell=0
+if [ "${WUSEL_PREPUSH_ALL:-}" = "1" ] || [ "$base_unknown" -eq 1 ]; then
+    rust=1
+    shell=1
+else
+    # `read` needs the list on stdin; a here-doc keeps it POSIX.
+    while IFS= read -r f; do
+        [ -z "$f" ] && continue
+        case "$f" in
+            # Anything the Rust build, its tests, or the container gate depend on.
+            # `.githooks/*` is here so a change to this hook runs the full gate and
+            # validates itself.
+            crates/*|Cargo.toml|Cargo.lock|.cargo/*|mise.toml|rust-toolchain*|\
+            scripts/*|.githooks/*|Containerfile|*/Containerfile)
+                rust=1 ;;
+        esac
+        case "$f" in
+            *.sh|.githooks/*) shell=1 ;;
+        esac
+    done <<EOF
+$changed
+EOF
+fi
 
-# CI's checks, in the same order, through the same mise tasks — so the two
-# cannot drift — except `build-fuse`, which is not run here. The container task (fuse-test) is last because it is the
-# slowest and the most likely to be the one that catches a wusel-fuse regression
-# the host tasks structurally cannot see.
+echo ">> pre-push gate (host$( [ "$rust" -eq 1 ] && echo " + container" ))" >&2
+echo "   skip with 'WUSEL_SKIP_PREPUSH=1 git push'; force full with 'WUSEL_PREPUSH_ALL=1 git push'" >&2
+
+# Always cheap, and they can catch any file: formatting, licence headers (and a
+# new file's missing header), and the changelog.
 mise run fmt-check
 mise run headers-check
-mise run shellcheck
-mise run clippy
-mise run check
-mise run test
-mise run fuse-test
+
+if [ "$shell" -eq 1 ]; then
+    mise run shellcheck
+else
+    echo ">> shellcheck skipped — no shell scripts changed" >&2
+fi
+
+# The expensive half: only when something Rust-relevant changed. CI's order,
+# container `fuse-test` last (slowest, and the one that catches a wusel-fuse
+# regression the host tasks structurally cannot see).
+if [ "$rust" -eq 1 ]; then
+    mise run clippy
+    mise run check
+    mise run test
+    mise run fuse-test
+else
+    echo ">> clippy/check/test/fuse-test skipped — no Rust-relevant changes" >&2
+fi
 
 echo ">> pre-push gate passed." >&2

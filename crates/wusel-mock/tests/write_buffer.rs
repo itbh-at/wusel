@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! End-to-end for the write buffer (strategy B): a `Provider` writes into an
 //! existing file's scratch and flushes; we check the upload reached the server

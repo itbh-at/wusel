@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The boundary of the "our own earlier attempt" settlement: a new file that
 //! collides with somebody else's file of the same name — different, non-empty

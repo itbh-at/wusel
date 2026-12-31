@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! The **OS-integration surface**, as one swappable seam.
 //!
@@ -69,6 +69,15 @@ pub enum Notice {
     ConflictCopy { path: String, copy: String },
     /// An upload could not complete after retries; the edit is only local.
     UploadFailed { path: String, reason: String },
+    /// An upload is blocked because the file is locked for online editing
+    /// (`423 Locked`). Not a failure — the edit is saved and *will* upload once
+    /// the online session ends — but it can wait a long time, so the user is told
+    /// once, and resolved by [`Notice::UploadLockResolved`] (or, if the online
+    /// edit diverged, by [`Notice::ConflictCopy`]).
+    UploadLocked { path: String },
+    /// Good news: a file that was [`Notice::UploadLocked`] uploaded cleanly once
+    /// the lock cleared. Only sent to *resolve* a lock the user was told about.
+    UploadLockResolved { path: String },
     /// The server is unreachable or the app password was rejected — the mount is
     /// now silently stale until it recovers.
     ConnectionLost { server: String },
@@ -130,10 +139,12 @@ impl Notice {
     /// and icon.
     pub fn severity(&self) -> Severity {
         match self {
-            Notice::ConnectionRestored { .. } => Severity::Success,
+            Notice::ConnectionRestored { .. } | Notice::UploadLockResolved { .. } => {
+                Severity::Success
+            }
             Notice::ConflictCopy { .. } => Severity::Warning,
             Notice::StaleCopyServed { .. } | Notice::PinnedOutOfDate { .. } => Severity::Warning,
-            Notice::PinnedByFolder { .. } => Severity::Warning,
+            Notice::PinnedByFolder { .. } | Notice::UploadLocked { .. } => Severity::Warning,
             Notice::UploadFailed { .. }
             | Notice::ConnectionLost { .. }
             | Notice::ServerUnavailable { .. } => Severity::Error,
@@ -150,6 +161,8 @@ impl Notice {
         match self {
             Notice::ConflictCopy { .. } => "conflict-copy",
             Notice::UploadFailed { .. } => "upload-failed",
+            Notice::UploadLocked { .. } => "upload-locked",
+            Notice::UploadLockResolved { .. } => "upload-lock-resolved",
             Notice::ConnectionLost { .. } => "connection-lost",
             Notice::ServerUnavailable { .. } => "server-unavailable",
             Notice::PinnedOutOfDate { .. } => "pinned-out-of-date",
@@ -171,6 +184,9 @@ impl Notice {
             }
             Notice::UploadFailed { path, reason } => {
                 serde_json::json!({ "path": path, "reason": reason })
+            }
+            Notice::UploadLocked { path } | Notice::UploadLockResolved { path } => {
+                serde_json::json!({ "path": path })
             }
             Notice::ConnectionLost { server } => serde_json::json!({ "server": server }),
             Notice::ServerUnavailable { server, status } => {
@@ -255,6 +271,17 @@ impl Notice {
                      locally and will be retried."
                 ),
             },
+            Notice::UploadLocked { path } => Message {
+                title: "Waiting for online editing".into(),
+                body: format!(
+                    "'{path}' is open for editing online, so your change cannot upload yet. \
+                     It is saved locally and will upload on its own once the online editing ends."
+                ),
+            },
+            Notice::UploadLockResolved { path } => Message {
+                title: "Change uploaded".into(),
+                body: format!("'{path}' is no longer locked; your change has been uploaded."),
+            },
             Notice::ConnectionLost { server } => Message {
                 title: "Connection lost".into(),
                 body: format!(
@@ -335,6 +362,18 @@ impl Notice {
                     "„{path}“ konnte nicht hochgeladen werden ({reason}). Ihre Änderung ist \
                      lokal gespeichert und wird erneut versucht."
                 ),
+            },
+            Notice::UploadLocked { path } => Message {
+                title: "Wartet auf Online-Bearbeitung".into(),
+                body: format!(
+                    "„{path}“ ist gerade zur Online-Bearbeitung geöffnet, daher kann Ihre \
+                     Änderung noch nicht hochgeladen werden. Sie ist lokal gespeichert und wird \
+                     automatisch hochgeladen, sobald die Online-Bearbeitung beendet ist."
+                ),
+            },
+            Notice::UploadLockResolved { path } => Message {
+                title: "Änderung hochgeladen".into(),
+                body: format!("„{path}“ ist nicht mehr gesperrt; Ihre Änderung wurde hochgeladen."),
             },
             Notice::ConnectionLost { server } => Message {
                 title: "Verbindung verloren".into(),

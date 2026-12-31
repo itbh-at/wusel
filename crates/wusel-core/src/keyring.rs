@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! OS keyring access (freedesktop Secret Service on Linux), behind a tiny,
 //! **fail-soft** interface.

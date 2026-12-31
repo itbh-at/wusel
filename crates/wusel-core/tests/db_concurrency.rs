@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Gate 2: a metadata read is served **while the writer is stuck**.
 //!
@@ -80,6 +80,7 @@ fn a_metadata_read_is_served_while_a_write_transaction_is_held() {
         push_floor_secs: 2,
         invalidate_after: std::sync::Arc::new(std::sync::atomic::AtomicI64::new(0)),
         async_upload: true,
+        retry_in_background: true,
         write: None,
         quota: None,
     };

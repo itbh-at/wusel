@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Nextcloud **Unified Search** (OCS) — a text query answered by the server's
 //! own search providers. The desktop search integration uses this so the desktop

@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! A tiny Nextcloud-style WebDAV mock server, for e2e runs (container and
 //! in-process tests). It serves a **real directory** from disk as if it were a
@@ -73,6 +73,11 @@ struct Config {
     /// Test-only fault injection: `*.lost-once.*` paths whose first `PUT` has
     /// already landed-and-failed (see `put`).
     lost_once: Arc<Mutex<HashSet<String>>>,
+    /// Test-only fault injection: `*.locked-once.*` paths whose first `PUT` has
+    /// already been refused with `423 Locked` — the lock then "clears", so the
+    /// retry lands. Lets a test assert the client marks it `locked` and retries
+    /// to a clean landing rather than parking it (see `put`).
+    locked_once: Arc<Mutex<HashSet<String>>>,
     /// Test-only fault injection: `*.relist-fails` directories that received a
     /// `PUT` or `MKCOL` and whose next Depth-1 listing therefore fails.
     relist_armed: Arc<Mutex<HashSet<String>>>,
@@ -126,6 +131,7 @@ pub async fn serve(listener: TcpListener, root: PathBuf, user: &str) -> std::io:
         uploads_dir,
         failed_once: Arc::new(Mutex::new(HashSet::new())),
         lost_once: Arc::new(Mutex::new(HashSet::new())),
+        locked_once: Arc::new(Mutex::new(HashSet::new())),
         relist_armed: Arc::new(Mutex::new(HashSet::new())),
         relist_spent: Arc::new(Mutex::new(HashSet::new())),
         group_folders: std::env::var("WUSEL_MOCK_GROUP_FOLDERS")
@@ -555,6 +561,20 @@ async fn put(
     // assert the client parks it as a sync error rather than retrying for ever.
     if req.rel.ends_with(".fail-perm") {
         return respond(stream, "403 Forbidden", "text/plain", &[], b"forbidden").await;
+    }
+    // Test-only fault injection: the first PUT to a `*.locked-once.*` file is
+    // refused with `423 Locked` (an online editor holds it); the lock then
+    // "clears", so the retry falls through and lands. Refused before the write,
+    // as a real lock is. A test asserts the client shows `locked` and retries to
+    // a clean landing rather than parking the edit.
+    if req.rel.contains(".locked-once.")
+        && cfg
+            .locked_once
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(req.rel.clone())
+    {
+        return respond(stream, "423 Locked", "text/plain", &[], b"locked").await;
     }
     if !precondition_ok(req, fs_path) {
         return respond(
@@ -1283,6 +1303,7 @@ mod tests {
             uploads_dir: PathBuf::from("/tmp/wusel-mock-uploads"),
             failed_once: Arc::new(Mutex::new(HashSet::new())),
             lost_once: Arc::new(Mutex::new(HashSet::new())),
+            locked_once: Arc::new(Mutex::new(HashSet::new())),
             relist_armed: Arc::new(Mutex::new(HashSet::new())),
             relist_spent: Arc::new(Mutex::new(HashSet::new())),
             group_folders: Vec::new(),

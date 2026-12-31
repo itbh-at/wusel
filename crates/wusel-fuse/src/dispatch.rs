@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Parking a reply while its work runs elsewhere.
 //!
@@ -49,6 +49,10 @@ pub fn errno_for(failure: Failure) -> Errno {
         // Surfaced only on background work nobody is waiting for; if it ever did
         // reach the kernel, a plain I/O error is the honest answer.
         Failure::Permanent => Errno::EIO,
+        // Also background-only (a locked upload is retried, not awaited). Were it
+        // ever to surface, "temporarily unavailable" is the honest answer: the
+        // lock clears and the next attempt can succeed.
+        Failure::Locked => Errno::EAGAIN,
     }
 }
 

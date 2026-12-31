@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! wusel — daemon/CLI. The product that ties together the engine (`wusel-core`)
 //! with a per-OS filesystem frontend. Today that is `wusel-fuse` on Linux; native

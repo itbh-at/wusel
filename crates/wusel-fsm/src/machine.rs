@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 //! Occupancy: one clipboard per object.
 //!
@@ -682,7 +682,7 @@ impl Machine {
             Job::RecordMtime { object, mtime } => {
                 self.registry.set_pending_mtime(*object, *mtime);
             }
-            Job::DiscardBuffer { object } => {
+            Job::DiscardBuffer { object, .. } => {
                 self.registry.close(*object);
             }
             // The upload landed: the buffer's content is on the server as this
@@ -712,6 +712,7 @@ impl Machine {
             | Job::MarkPending { .. }
             | Job::ClearPending { .. }
             | Job::SetUploadError { .. }
+            | Job::SetUploadLocked { .. }
             // The executable bit is state only: it travels with no upload.
             | Job::RecordExec { .. }
             | Job::ReadChild { .. }

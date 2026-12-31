@@ -1,6 +1,6 @@
 ////
   // SPDX-License-Identifier: Apache-2.0
-  // Copyright 2026 IT Beratung Hermann GmbH
+  // Copyright 2026 IT Beratung Hermann GmbH and contributors
 ////
 
 = Set up a Wusel development environment
@@ -210,7 +210,10 @@ pinned toolchain — there is no separate CI script that can drift.
 
 `mise run setup-hooks` makes git do this for you: a `pre-commit` hook formats
 what you commit, and a `pre-push` hook runs the gate above — with `fuse-test`
-in place of `build-fuse` — before a branch is pushed.
+in place of `build-fuse` — before a branch is pushed. The pre-push hook is
+path-aware: the expensive Rust steps run only when a Rust-relevant path changed
+(a docs- or macOS-only push skips the container), falling back to the full gate
+when unsure. `WUSEL_PREPUSH_ALL=1 git push` forces the full gate.
 
 Two more exist for when they are relevant: `mise run e2e-local` drives the whole
 thing against a *real* Nextcloud in a container, and `mise run docs-diagrams`

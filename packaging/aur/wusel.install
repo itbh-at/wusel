@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # On removal, drop the cloud-provider registrations the *binary* wrote at
 # runtime for named accounts — pacman never owned those, so it would otherwise

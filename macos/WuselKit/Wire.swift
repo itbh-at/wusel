@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
-// Copyright 2026 IT Beratung Hermann GmbH
+// Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 import Foundation
 
@@ -57,6 +57,7 @@ enum SyncState: String, Decodable {
     case modified
     case uploading
     case syncError = "sync-error"
+    case locked
 }
 
 /// Whether an object is the root of a Team/Group folder (the Rust

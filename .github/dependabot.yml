@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: Apache-2.0
-# Copyright 2026 IT Beratung Hermann GmbH
+# Copyright 2026 IT Beratung Hermann GmbH and contributors
 
 # The counterpart to pinning every action to a commit SHA. The pin is what makes
 # the audited code the code that runs — but a pin also never receives a security
