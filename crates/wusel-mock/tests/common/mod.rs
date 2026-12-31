@@ -108,6 +108,15 @@ impl Drop for Mock {
     }
 }
 
+/// How many chunked uploads the mock at `addr` still holds chunks of. Reads the
+/// staging directory [`wusel_mock::serve`] names after the process and port.
+pub fn staged_uploads(addr: &str) -> usize {
+    let port = addr.rsplit(':').next().expect("host:port");
+    let dir =
+        std::env::temp_dir().join(format!("wusel-mock-uploads-{}-{port}", std::process::id()));
+    std::fs::read_dir(dir).expect("staging directory").count()
+}
+
 /// Point the XDG base directories at a throwaway location under `base`, so the
 /// account's config/state/cache never touch the real home directory.
 ///

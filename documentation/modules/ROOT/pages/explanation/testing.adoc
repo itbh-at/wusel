@@ -42,7 +42,13 @@ A pyramid — we do not boot a Nextcloud for every run.
 ** `*.relist-fails` (a directory) — after the first `PUT` into it, its next
    listing answers 503, once;
 ** `*.proxy-403*` — a chunked upload assembles, but the final `MOVE` is answered
-   403, like a proxy mangling it.
+   403, like a proxy mangling it;
+** `*.refuse-move.*` — the final `MOVE` of a chunked upload is answered 403 and
+   nothing is assembled;
+** `*.raced-save.*`, `*.raced-delete.*` — another client saves or deletes the
+   target of a chunked upload right before the final `MOVE`;
+** `*.locked-once.*` — the first `PUT` or final `MOVE` answers 423, then it
+   succeeds.
 --
 +
 Environment variables add latency: `WUSEL_MOCK_GET_DELAY_MS`,

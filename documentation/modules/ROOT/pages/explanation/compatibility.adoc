@@ -28,6 +28,7 @@ correctness).
 | DAV path `+/remote.php/dav/files/{user}+` | Nextcloud / ownCloud | stable (long-standing)
 | `X-OC-Mtime` header on upload | ownCloud / Nextcloud extension | stable convention
 | Chunked upload v2 (`+/remote.php/dav/uploads/{user}/…+`, `OC-Total-Length`) | Nextcloud extension | stable, used by the official clients
+| `If` with a tagged ETag and `Overwrite: F` on the assembling MOVE | WebDAV standard | very stable
 | Login Flow v2 (`/index.php/login/v2`) | Nextcloud API | stable, but not WebDAV
 | `oc:fileid`, `oc:permissions` (`owncloud.org/ns`) | ownCloud / Nextcloud extension | stable convention
 | `nc:mount-type`, `nc:is-mount-root` (`nextcloud.org/ns`) | Nextcloud extension | stable convention

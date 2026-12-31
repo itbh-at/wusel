@@ -939,7 +939,11 @@ fn settle_false_conflict(
     };
     // We held no version of it, so this upload was creating the file.
     let creating = node.file_id.is_none() && node.etag.is_empty();
-    let (etag, how) = if server_size == size && same_bytes(ctx, &node.path, scratch)? {
+    let same = server_size == size
+        && ctx
+            .rt
+            .block_on(ctx.dav.has_content_of(&node.path, scratch))?;
+    let (etag, how) = if same {
         (server_etag, "the server already holds these bytes")
     } else if creating && server_size == 0 {
         let pre = crate::webdav::Precondition::Match(server_etag);
@@ -971,27 +975,6 @@ fn settle_false_conflict(
         tracing::debug!(%e, path = %node.path, "relist after settling an upload refusal failed");
     }
     Ok(true)
-}
-
-/// Whether the server's content at `path` is byte for byte the file `local`.
-///
-/// Streamed and compared chunk by chunk, since the caller has matched the sizes
-/// already and a large file must not be held in memory just to be compared.
-fn same_bytes(ctx: &WriteContext, path: &str, local: &std::path::Path) -> Result<bool> {
-    use std::io::Read;
-    let mut file = std::fs::File::open(local)?;
-    ctx.rt.block_on(async {
-        let mut resp = ctx.dav.get_streaming(path).await?;
-        let mut mine = Vec::new();
-        while let Some(theirs) = resp.chunk().await? {
-            mine.resize(theirs.len(), 0);
-            if file.read_exact(&mut mine).is_err() || mine[..] != theirs[..] {
-                return Ok::<bool, Error>(false);
-            }
-        }
-        // Their bytes ended; ours must end in the same place.
-        Ok(file.read(&mut [0u8; 1])? == 0)
-    })
 }
 
 /// Attempt a 3-way text merge (base = the cached copy of `base_etag`, ours =

@@ -14,6 +14,18 @@ the RPM is terse because a package changelog is, this page has room to say why.
 The format follows https://keepachangelog.com/en/1.1.0/[Keep a Changelog]; the
 project uses https://semver.org/[Semantic Versioning].
 
+== Unreleased
+
+=== Fixed
+
+* **A large upload no longer overwrites a version saved while it was running.**
+  For files over 4 MiB the server now checks the target when it assembles the
+  file, so a version somebody else saved during the transfer stays and the local
+  edit becomes a conflicted copy.
+
+* A large upload the server refused is no longer taken for a success because the
+  file on the server has the same size.
+
 == 0.6.0 — 2026-12-31
 
 === Added

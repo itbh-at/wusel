@@ -241,6 +241,19 @@ on what we know about the target (`webdav::Precondition`):
   the next PROPFIND restores the ETag, and a genuine concurrent change is still
   caught by the sync walk.
 
+A chunked upload has the server check when it assembles the file, not when the
+transfer starts, so a version saved meanwhile is a conflict too. Nextcloud
+evaluates `If-Match` on that final `MOVE` against the upload, not the target.
+The `MOVE` therefore carries `Overwrite: F` for a create, and otherwise the WebDAV
+header `If: <target URL> (["etag"])`. If the ETag is unknown, the one the server
+reports before the transfer is used. A PROPFIND before the first chunk only
+saves the transfer when the conflict already exists.
+
+If the `MOVE` is answered with an error, Wusel looks at the target. The upload
+counts as landed only if the target is at a new version with exactly the
+uploaded bytes. Either way it removes the uploaded chunks, which a refused
+`MOVE` leaves on the server.
+
 === Resolution (implemented)
 
 * *Default (like the reference client):* keep the server version at the original
