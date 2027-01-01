@@ -10,7 +10,8 @@
 #
 # Run this ON Debian/Ubuntu (needs: build-essential, debhelper, cargo,
 # rustc >= 1.85, libnautilus-extension-dev, libglib2.0-dev, libgtk-4-dev, libfuse3-dev,
-# pkgconf — mise is used for cargo/rustc if present, else the system ones).
+# pkgconf, cmake, extra-cmake-modules, gettext, qt6-base-dev, libkf6coreaddons-dev,
+# libkf6i18n-dev, libkf6kio-dev — mise is used for cargo/rustc if present, else the system ones).
 # To build from a macOS host, use scripts/podman-deb.sh, which runs this
 # inside a Debian container.
 #

@@ -108,7 +108,7 @@ the one running application, not as separate mounts you can start, stop and serv
 on their own.
 
 The official client's file-manager extension is older and reaches more managers
-today: Nautilus, Nemo, Caja and Dolphin, against our Nautilus, with the rest
+today: Nautilus, Nemo, Caja and Dolphin, against our Nautilus and Dolphin, with the rest
 xref:project/roadmap.adoc[on the roadmap]. But it talks to the running client
 over a socket — close the client and the emblems and menus go with it. And the
 new on-demand mode adds none of this, only a choice of sync type in the setup
@@ -133,8 +133,8 @@ not measured here.)
 Today it leads in a few places — but only one of them is lasting.
 
 The rest is a matter of time, already on the xref:project/roadmap.adoc[roadmap].
-It reaches more file managers today, where Wusel has Nautilus, and Nemo, Caja and
-KDE's Dolphin are planned. Its interface is translated into dozens of languages,
+It reaches more file managers today, where Wusel has Nautilus and KDE's Dolphin,
+and Nemo and Caja are planned. Its interface is translated into dozens of languages,
 where Wusel's notifications speak two. And it relays the server's own
 notifications — a share invitation, a Talk mention — which Wusel will offer as an
 opt-in channel.

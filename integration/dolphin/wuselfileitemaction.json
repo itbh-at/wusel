@@ -1,0 +1,13 @@
+{
+    "KPlugin": {
+        "Description": "Keep files of the virtual Nextcloud folder offline, open them on the web",
+        "Description[de]": "Dateien des virtuellen Nextcloud-Ordners offline halten, im Web öffnen",
+        "Icon": "at.itbh.Wusel",
+        "License": "Apache-2.0",
+        "MimeTypes": [
+            "application/octet-stream",
+            "inode/directory"
+        ],
+        "Name": "Wusel"
+    }
+}

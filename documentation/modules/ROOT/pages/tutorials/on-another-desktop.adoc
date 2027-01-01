@@ -70,6 +70,11 @@ curl -fsSL https://download.opensuse.org/repositories/home:cdhermann:wusel/Debia
 sudo apt update && sudo apt install wusel
 ----
 
+On KDE Plasma there is a second package, `wusel-dolphin`, with emblems and a
+context menu for Dolphin. `dnf` and `zypper` add it on their own; with `apt`, name
+it: `sudo apt install wusel wusel-dolphin`. Close all Dolphin windows once
+afterwards.
+
 Anything else — Arch, an older Ubuntu, a distribution not listed —
 xref:how-to/install-a-package.adoc[Install a package] has the remaining routes.
 
@@ -152,8 +157,8 @@ The content was served straight from the server as you read it, and the whole
 file has been pulled into a local cache in the background — so opening it again
 costs nothing.
 
-Your file manager does not draw an emblem for that, but the state is not hidden
-from you. Ask for it directly:
+Dolphin shows that with an emblem if `wusel-dolphin` is installed. Other file
+managers do not, but the state is not hidden from you. Ask for it directly:
 
 [source,sh]
 ----
@@ -162,8 +167,8 @@ wusel ipc stat /Some.txt
 
 The `state` field reads `cached`. Before you read the file it would have said
 `online-only`. xref:reference/file-states.adoc[File states] lists all eight
-values — this is the same answer GNOME's emblems are drawn from, over the same
-socket a Dolphin or Thunar plugin would use.
+values — this is the same answer the emblems in GNOME Files and Dolphin are
+drawn from, over the same socket a Thunar plugin would use.
 
 == Step 5 — Write something
 
@@ -195,13 +200,13 @@ That file is now downloaded and exempt from eviction: readable with the network
 off. `wusel pin Documents` does the same for a whole folder, recursively, and
 `wusel unpin` releases it. `wusel pins` lists what you have pinned.
 
-On GNOME this is a right-click menu entry. Here it is the command, and the command
-is the same thing the menu calls.
+On GNOME, and in Dolphin with `wusel-dolphin`, this is a right-click menu entry.
+Elsewhere it is the command, and the command is the same thing the menu calls.
 
 == Step 7 — Watch what it is doing
 
-GNOME users get emblems that change as files move between states. The equivalent
-that works everywhere is:
+GNOME Files and Dolphin have emblems that change as files move between states. The
+equivalent that works everywhere is:
 
 [source,sh]
 ----
@@ -248,14 +253,14 @@ wusel desktop notify
 
 == What you do not get, and what would be needed
 
-The sidebar entry, the per-file emblems and the desktop search are the pieces
-that are GNOME-only today.
+On KDE Plasma, the `wusel-dolphin` package adds the emblems and the context menu
+to Dolphin; restart Dolphin after installing it. Everything else here is
+GNOME-only today.
 
 * *The sidebar entry* needs the file manager to consume `libcloudproviders`.
   Dolphin uses KIO instead and does not.
-* *The emblems* need a per-file-manager extension. Dolphin would take a C++
-  `KOverlayIconPlugin`; Nemo and Thunar have their own interfaces. All three
-  would read the same state you queried in step 4, over the
+* *The emblems* need a per-file-manager extension. Nemo and Thunar have their own
+  interfaces. Both would read the same state you queried in step 4, over the
   xref:explanation/status-protocol.adoc[wusel-ipc socket] — the contract is
   already there, the plugins are not.
 * *The desktop search* is a GNOME Shell search provider. KDE's equivalent would

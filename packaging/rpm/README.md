@@ -4,19 +4,22 @@
 Builds the Fedora `.rpm`s for Wusel: `wusel` — the binary, the systemd *user*
 unit, the GNOME Shell search provider and the default cloud-provider (sidebar)
 registration — and the subpackage `wusel-nautilus` — the native Nautilus
-extension with its emblem icons.
+extension with its emblem icons — and `wusel-dolphin` — the plugins for KDE
+Dolphin.
 
 ## Build
 
 On a **Fedora** machine, with `rpm-build gcc make pkgconf nautilus-devel
-glib2-devel gtk4-devel fuse3-devel` **and `rust cargo` installed via `dnf`** (not only
+glib2-devel gtk4-devel fuse3-devel`, the packages for the Dolphin plugins **and `rust cargo` installed via `dnf`** (not only
 via `mise` or otherwise on `PATH` — see the comment in `build-rpm.sh` for why
 `rpmbuild --rebuild` needs the `dnf` packages specifically, no matter what
 else provides a working `cargo`):
 
 ```sh
 sudo dnf install rpm-build gcc make pkgconf-pkg-config nautilus-devel \
-    glib2-devel gtk4-devel fuse3-devel rust cargo
+    glib2-devel gtk4-devel fuse3-devel rust cargo \
+    gcc-c++ cmake extra-cmake-modules gettext qt6-qtbase-devel \
+    kf6-kcoreaddons-devel kf6-ki18n-devel kf6-kio-devel
 ./packaging/rpm/build-rpm.sh
 ```
 
@@ -27,7 +30,7 @@ podman, same plumbing as the `fuse-*` tasks):
 mise run rpm
 ```
 
-Either way both packages land in `./dist/*.rpm`.
+Either way the packages land in `./dist/*.rpm`.
 
 ## How it works
 
@@ -50,13 +53,16 @@ Layout installed by the RPMs:
 | `/usr/lib/systemd/user/wusel@.service` | per-account mount unit (`wusel@<account>`) |
 | `/usr/lib64/nautilus/extensions-4/libwusel-nautilus.so` | Nautilus extension (`wusel-nautilus`) |
 | `/usr/share/icons/hicolor/scalable/emblems/wusel-emblem-*.svg` | state emblems (`wusel-nautilus`) |
+| `/usr/lib64/qt6/plugins/kf6/{overlayicon,kfileitemaction}/wusel*.so` | Dolphin plugins (`wusel-dolphin`) |
+| `/usr/share/icons/hicolor/scalable/emblems/wusel-dolphin-*.svg` | their emblems (`wusel-dolphin`) |
+| `/usr/share/locale/de/LC_MESSAGES/wusel-dolphin.mo` | their German menu (`wusel-dolphin`) |
 | `/usr/share/icons/hicolor/scalable/apps/at.itbh.Wusel.svg` | app icon (`.desktop` + sidebar entry) |
 | `/usr/share/applications/at.itbh.Wusel.desktop` | search-provider launcher app |
 | `/usr/share/dbus-1/services/at.itbh.Wusel.SearchProvider.service` | search D-Bus activation |
 | `/usr/share/gnome-shell/search-providers/wusel-search-provider.desktop` | search registration |
 | `/usr/share/applications/org.freedesktop.CloudProviders.wusel.default.desktop` | sidebar registration (default account) |
 
-Everything not marked `wusel-nautilus` is in `wusel`.
+Everything not marked otherwise is in `wusel`.
 
 Icon cache and desktop-database refreshes rely on Fedora's own RPM file
 triggers. The systemd unit is a template with no system-wide preset — each user

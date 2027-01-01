@@ -100,6 +100,8 @@ what each one is for, is in xref:reference/packages.adoc[Packages].
 * `/usr/bin/wusel`
 * `/usr/lib/systemd/user/wusel@.service`
 * the Nautilus extension and its emblem icons (package `wusel-nautilus`)
+* the Dolphin plugins, their emblem icons and the German menu (package
+  `wusel-dolphin`)
 * the GNOME Shell search provider registration
 * the Files sidebar registration for the default account
 

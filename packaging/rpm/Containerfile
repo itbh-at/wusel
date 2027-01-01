@@ -24,6 +24,8 @@ RUN dnf -y install \
         rust cargo \
         gcc make pkgconf-pkg-config \
         nautilus-devel glib2-devel gtk4-devel fuse3-devel \
+        gcc-c++ cmake extra-cmake-modules gettext qt6-qtbase-devel \
+        kf6-kcoreaddons-devel kf6-ki18n-devel kf6-kio-devel \
         rpm-build \
     && dnf clean all
 

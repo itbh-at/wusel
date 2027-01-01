@@ -66,11 +66,12 @@ the Fedora RPMs and the Debian `.deb`s as single files — a `v*` tag builds the
 for `x86_64` and `aarch64`; an Arch `PKGBUILD` is in
 [`packaging/aur/`](packaging/aur/).
 
-There are two packages. `wusel` is the mount; it needs no desktop and brings
+There are three packages. `wusel` is the mount; it needs no desktop and brings
 `fuse3` and nothing else. `wusel-nautilus` is the GNOME Files integration
-(emblems, context menu) and brings only what Nautilus itself uses. On Fedora
-and openSUSE, `wusel` pulls it in where GNOME Files is installed; on Debian and
-Ubuntu, name both: `sudo apt install wusel wusel-nautilus`.
+(emblems, context menu) and brings only what Nautilus itself uses;
+`wusel-dolphin` is the same for KDE's Dolphin. On Fedora and openSUSE, `wusel`
+pulls in the one whose file manager is installed; on Debian and Ubuntu, name it:
+`sudo apt install wusel wusel-nautilus` or `sudo apt install wusel wusel-dolphin`.
 
 ```sh
 sudo dnf install ./wusel-*.rpm
@@ -199,6 +200,8 @@ See the [Roadmap](documentation/modules/ROOT/pages/project/roadmap.adoc). Workin
   Nautilus extension (with live emblem refresh, packaged as `wusel-nautilus`),
   localized desktop notifications, and a GNOME Shell search provider backed by
   Nextcloud Unified Search.
+- **KDE Dolphin** — the same emblems and context submenu, packaged as
+  `wusel-dolphin`.
 - **Runs like a system component** — a systemd user service, exclusion from
   desktop indexers by default (so a crawler cannot trigger a download storm),
   `wusel cache clear` for a clean slate, and RPM, DEB and Arch packages.
@@ -206,8 +209,8 @@ See the [Roadmap](documentation/modules/ROOT/pages/project/roadmap.adoc). Workin
   offline pin/unpin from the context menu.
 
 Next up are refinements rather than new pillars — see the roadmap: gettext i18n
-for the file-manager labels, advisory locking, and the KDE equivalent of the
-GNOME integration.
+for the file-manager labels, advisory locking, and the rest of the GNOME
+integration for KDE.
 
 ## Security
 

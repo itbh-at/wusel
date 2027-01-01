@@ -7,8 +7,9 @@
 :description: Build the RPMs, the .debs or the Arch packages yourself from the recipes in the repository.
 
 The recipes are hand-written and live under `packaging/`, one directory per
-format, each with its own `README.md`. Every recipe produces two packages,
-`wusel` and `wusel-nautilus`; what they contain is described in
+format, each with its own `README.md`. The RPM and Debian recipes produce three
+packages, `wusel`, `wusel-nautilus` and `wusel-dolphin`; the Arch recipe does not
+build the last one yet. What they contain is described in
 xref:reference/packages.adoc[Packages].
 
 You need a checkout and the toolchain from
@@ -23,7 +24,7 @@ mise run rpm
 
 This runs `packaging/rpm/build-rpm.sh` inside a Fedora container. On a Fedora
 machine with the build dependencies installed through `dnf`, run that script
-directly instead. Both RPMs land in `dist/`. Verified end to end against a
+directly instead. The RPMs land in `dist/`. Verified end to end against a
 clean `fedora:44` container: build, install — four packages pulled in for
 `wusel`, six with `wusel-nautilus` — `wusel --version` answers.
 
@@ -39,7 +40,7 @@ installed through `dnf`, including `rust` and `cargo` — the list is in
 mise run deb
 ----
 
-Both `.deb` files land in `dist/` as well. This runs `packaging/deb/build-deb.sh` inside a
+The `.deb` files land in `dist/` as well. This runs `packaging/deb/build-deb.sh` inside a
 `debian:trixie` container, whose Rust comes from Debian's own `cargo` and
 `rustc` packages — the same toolchain a real build service would install from
 `Build-Depends`. On a Debian-based machine with those build dependencies
@@ -69,6 +70,9 @@ wusel` and `make -C integration/nautilus` — and then stages the same file
 layout: the binary, the systemd user unit, the app icon, and the
 search-provider and cloud-provider registrations into `wusel`; the extension and
 its emblem icons into `wusel-nautilus`.
+
+The RPM and Debian recipes also build `integration/dolphin` with CMake and install
+it into `wusel-dolphin`.
 
 Two details are worth knowing before you change anything:
 
@@ -103,4 +107,5 @@ tooling adds the shared libraries the extension links against — the Nautilus
 extension library and GLib. GTK is compiled against but not linked, so it does
 not become a dependency. The RPM subpackage also carries
 `Supplements: (wusel and nautilus)`, which makes `dnf` and `zypper` install it
-wherever Nautilus is.
+wherever Nautilus is. `wusel-dolphin` follows the same pattern with the Qt 6 and
+KDE Frameworks 6 libraries that Dolphin itself uses.

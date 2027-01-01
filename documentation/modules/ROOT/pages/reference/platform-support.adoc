@@ -56,9 +56,9 @@ The mount itself does not care which desktop you use, or whether you use one at
 all — it works the same on GNOME, on KDE and on a server with no graphical
 session.
 
-The desktop integration is a different matter. It is GNOME and Nautilus today,
-and nothing else. On any other desktop you get the mount plus notifications, and
-none of the rest.
+The desktop integration is a different matter. GNOME has all of it, KDE Plasma
+the part inside the file manager. On any other desktop you get the mount plus
+notifications, and none of the rest.
 
 [cols="1,1,3",options="header"]
 |===
@@ -75,13 +75,13 @@ none of the rest.
 
 | KDE Plasma / Dolphin
 | partial
-| Notifications work — they are freedesktop, not GNOME. Dolphin consumes no
-  `libcloudproviders`, so there is no sidebar entry, and there is no Dolphin
-  plugin yet, so there are no emblems. A `KOverlayIconPlugin` is a roadmap item.
+| Per-file emblems and the *Wusel* context submenu, as on GNOME, with the
+  `wusel-dolphin` package (Dolphin for Plasma 6), and notifications. Dolphin consumes no
+  `libcloudproviders`, so there is no sidebar entry. There is no search provider.
 
 | Nemo, Thunar, others
 | partial
-| As KDE: notifications only. Each would need its own extension reading the same
+| Notifications only. Each would need its own extension reading the same
   xref:reference/file-states.adoc[file states] from the status socket.
 
 | No desktop (server, SSH)

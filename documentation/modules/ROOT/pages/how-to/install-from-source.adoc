@@ -110,10 +110,27 @@ The menu actions run `wusel`: the extension looks for it on Nautilus's `PATH`,
 then in `/usr/local/bin`, `/usr/bin` and `~/.local/bin`. The `.so` is tied to
 the Nautilus major version, so it is built against the Nautilus you have.
 
+== 6. Optional: the Dolphin plugins
+
+These are in the `wusel-dolphin` package. They need Qt 6 and KDE Frameworks 6;
+the development packages are listed in `integration/dolphin/README.md`.
+
+[source,sh]
+----
+cmake -S integration/dolphin -B target/dolphin -DBUILD_TESTING=OFF
+cmake --build target/dolphin
+sudo cmake --install target/dolphin   # into Qt's plugin directory below /usr
+----
+
+Close all Dolphin windows afterwards so it loads the plugins. The menu actions
+look for `wusel` in the same places as the Nautilus extension.
+
+== 7. Optional: the GNOME search provider
+
 The GNOME Shell search provider is registered separately, from
 `integration/gnome-search/install.sh`.
 
-== 6. Switch it on
+== 8. Switch it on
 
 [source,sh]
 ----

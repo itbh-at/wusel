@@ -9,6 +9,13 @@ Build-Depends: debhelper-compat (= 13),
                libglib2.0-dev,
                libgtk-4-dev,
                libfuse3-dev,
+               cmake,
+               extra-cmake-modules,
+               gettext,
+               qt6-base-dev,
+               libkf6coreaddons-dev,
+               libkf6i18n-dev,
+               libkf6kio-dev,
                pkgconf
 Standards-Version: 4.6.2
 Homepage: https://github.com/itbh-at/wusel
@@ -17,7 +24,7 @@ Rules-Requires-Root: no
 Package: wusel
 Architecture: any
 Depends: ${shlibs:Depends}, ${misc:Depends}, fuse3
-Suggests: wusel-nautilus, gnome-shell
+Suggests: wusel-nautilus, wusel-dolphin, gnome-shell
 Description: Virtual Nextcloud filesystem — Nextcloud, woven into your desktop
  Wusel makes a Nextcloud appear as an ordinary folder on Linux — VFS-first:
  files are online-only by default and are fetched on access (on-demand
@@ -26,8 +33,8 @@ Description: Virtual Nextcloud filesystem — Nextcloud, woven into your desktop
  It needs no desktop. Where there is one, it adds notifications, a
  cloud-provider entry in the file manager's sidebar and a GNOME Shell search
  provider backed by Nextcloud Unified Search — all over D-Bus, with no
- library dependency. Emblems and the context menu in GNOME Files come with
- wusel-nautilus.
+ library dependency. Emblems and the context menu come with wusel-nautilus
+ for GNOME Files and with wusel-dolphin for KDE Dolphin.
 
 Package: wusel-nautilus
 Architecture: any
@@ -40,3 +47,15 @@ Description: GNOME Files (Nautilus) integration for Wusel
  .
  A separate package so that a server or a desktop without GNOME Files gets
  the mount without the file-manager libraries this extension needs.
+
+Package: wusel-dolphin
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}, wusel (= ${binary:Version})
+Enhances: dolphin
+Description: KDE Dolphin integration for Wusel
+ Per-file emblems for the offline and sync state, and a "Wusel" context menu
+ in Dolphin: keep files or folders offline, update them, open them in
+ Nextcloud and copy their internal link.
+ .
+ A separate package so that a server or a desktop without Dolphin gets the
+ mount without the Qt and KDE libraries these plugins need.

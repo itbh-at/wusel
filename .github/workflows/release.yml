@@ -72,6 +72,8 @@ jobs:
           git rust cargo
           gcc make pkgconf-pkg-config
           nautilus-devel glib2-devel gtk4-devel fuse3-devel
+          gcc-c++ cmake extra-cmake-modules gettext qt6-qtbase-devel
+          kf6-kcoreaddons-devel kf6-ki18n-devel kf6-kio-devel
           rpm-build curl ca-certificates
       # Pinned to a commit SHA — see the note in ci.yml.
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -139,6 +141,8 @@ jobs:
           build-essential debhelper
           cargo rustc
           libnautilus-extension-dev libglib2.0-dev libgtk-4-dev libfuse3-dev pkgconf
+          cmake extra-cmake-modules gettext qt6-base-dev
+          libkf6coreaddons-dev libkf6i18n-dev libkf6kio-dev
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
@@ -167,7 +171,7 @@ jobs:
       # package is untouched, and this cannot be misread as one.
       - name: Name the target in the file
         run: |
-          for f in dist/wusel_*.deb dist/wusel-nautilus_*.deb; do
+          for f in dist/wusel_*.deb dist/wusel-nautilus_*.deb dist/wusel-dolphin_*.deb; do
             case "$f" in *_debian13.deb) continue ;; esac
             mv "$f" "${f%.deb}_debian13.deb"
           done
@@ -182,6 +186,7 @@ jobs:
           path: |
             dist/wusel_*.deb
             dist/wusel-nautilus_*.deb
+            dist/wusel-dolphin_*.deb
           if-no-files-found: error
 
   release:
