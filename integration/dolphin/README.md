@@ -49,7 +49,8 @@ desktop.
 - Dolphin asks for overlays while it draws, so `StatusClient::lookup()` answers
   from memory only and reports the rest through `statusChanged()`.
 - KIO wants the menu entries at once. The menu plugin therefore waits for the
-  daemon, but for no more than 100 ms however many files are selected.
+  daemon, but for no more than 100 ms however many files are selected. Files that
+  have not answered by then get no offline actions; a disabled entry says so.
 - A folder too large for one frame is never answered; after three attempts its
   entries are asked for one by one.
 - Emblems follow `FileChanged` only. What the daemon does not announce shows up

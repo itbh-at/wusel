@@ -445,7 +445,9 @@ They differ from the Nautilus extension in how they get there:
   folder.
 * *The menu waits, but not for long.* KIO wants the entries at once, so the menu
   plugin asks the daemon for the selected items and gives up after 100 ms in
-  total. What has not answered by then is still offered the offline actions.
+  total. What has not answered by then has no known state: *Update Now*, *Make
+  Available Offline* and *Stop Keeping Offline* leave it out, and a disabled
+  entry *Status not available yet* says so. A single item keeps its web actions.
 * *A lost connection clears the emblems*, and they return with the daemon. A
   mount that starts later is found without restarting Dolphin.
 

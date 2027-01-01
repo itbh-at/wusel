@@ -22,6 +22,7 @@
 #include <QSignalSpy>
 #include <QTest>
 
+#include <sys/resource.h>
 #include <unistd.h>
 
 using namespace Qt::StringLiterals;
@@ -34,6 +35,7 @@ private:
     std::unique_ptr<FakeDaemon> daemon;
     std::unique_ptr<KAbstractFileItemActionPlugin> plugin;
     std::unique_ptr<QWidget> window;
+    static constexpr auto Unanswered = "Status not available yet"_L1;
 
     static QString pluginFile()
     {
@@ -67,9 +69,33 @@ private:
         }
         return result;
     }
+    /// For large selections, which a busy machine may not answer in time at once.
+    QMenu *answeredMenu(const QStringList &names)
+    {
+        QMenu *found = nullptr;
+        for (int attempt = 0; attempt < 20; ++attempt) {
+            found = menu(names);
+            if (!found || !hasUnanswered(found)) {
+                break;
+            }
+        }
+        return found;
+    }
+    static bool hasUnanswered(const QMenu *menu)
+    {
+        const auto actions = menu->actions();
+        return std::any_of(actions.cbegin(), actions.cend(), [](const QAction *action) {
+            return action->text().remove(u'&') == Unanswered && !action->isEnabled();
+        });
+    }
     void trigger(const QStringList &names, const QString &text)
     {
-        for (QAction *action : menu(names)->actions()) {
+        trigger(menu(names), text);
+    }
+    void trigger(QMenu *menu, const QString &text)
+    {
+        QVERIFY(menu);
+        for (QAction *action : menu->actions()) {
             if (action->text().remove(u'&') == text) {
                 action->trigger();
                 return;
@@ -160,7 +186,13 @@ private Q_SLOTS:
         clock.start();
         const QStringList offered = texts({u"/a"_s, u"/b"_s});
         QVERIFY2(clock.elapsed() < 200, qPrintable(QString::number(clock.elapsed())));
-        QCOMPARE(offered, (QStringList{u"Update Now"_s, u"Make Available Offline"_s, u"Stop Keeping Offline"_s}));
+        // Nothing that depends on the state, which is not known.
+        QCOMPARE(offered, QStringList{Unanswered});
+        QVERIFY(hasUnanswered(menu({u"/a"_s, u"/b"_s})));
+        const QString open = u"Open in Nextcloud"_s, reveal = u"Open Folder in Nextcloud"_s, copy = u"Copy Internal Link"_s;
+        QCOMPARE(texts({u"/a"_s}), (QStringList{Unanswered, open, reveal, copy}));
+        QCOMPARE(texts({u"/folder"_s}), (QStringList{Unanswered, open, copy}));
+        QCOMPARE(texts({u"/a"_s, u"//etc/passwd"_s}), QStringList{Unanswered});
         daemon->stop(false);
         QVERIFY(!menu({u"/a"_s}));
     }
@@ -184,8 +216,8 @@ private Q_SLOTS:
         }));
     }
 
-    /// What the daemon answered decides; what it did not answer in time is not
-    /// left out, as the command finds out by itself.
+    /// What the daemon answered decides; what it did not answer in time is left
+    /// out, and the menu says so.
     void largeSelection_data()
     {
         QTest::addColumn<int>("delay");
@@ -203,10 +235,25 @@ private Q_SLOTS:
         daemon->installWusel();
         daemon->setDelay(delay);
         daemon->start();
-        trigger(names, u"Update Now"_s);
-        QTRY_COMPARE_WITH_TIMEOUT(daemon->calls().size(), names.size() - 1, 15000);
-        for (qsizetype i = 1; i < names.size(); ++i) {
-            QCOMPARE(daemon->calls()[i - 1], (QStringList{u"update"_s, daemon->root() + names[i]}));
+        QMenu *found = delay ? menu(names) : answeredMenu(names);
+        QVERIFY(found);
+        QCOMPARE(hasUnanswered(found), delay > 0);
+        trigger(found, u"Update Now"_s);
+        if (delay) {
+            QTRY_VERIFY(!daemon->calls().isEmpty());
+            // No more calls for a while: the command is through.
+            for (qsizetype before = -1; before != daemon->calls().size();) {
+                before = daemon->calls().size();
+                QTest::qWait(500);
+            }
+            QVERIFY(daemon->calls().size() < names.size() - 1);
+        } else {
+            QTRY_COMPARE_WITH_TIMEOUT(daemon->calls().size(), names.size() - 1, 15000);
+        }
+        // The daemon answers in order.
+        const auto calls = daemon->calls();
+        for (qsizetype i = 0; i < calls.size(); ++i) {
+            QCOMPARE(calls[i], (QStringList{u"update"_s, daemon->root() + names[i + 1]}));
         }
     }
 
@@ -218,7 +265,10 @@ private Q_SLOTS:
             daemon->setState(names.constLast(), u"pinned"_s);
         }
         daemon->start();
-        QCOMPARE(texts(names), QStringList{u"Stop Keeping Offline"_s});
+        QMenu *found = answeredMenu(names);
+        QVERIFY(found);
+        QCOMPARE(found->actions().size(), 1);
+        QCOMPARE(found->actions().constFirst()->text().remove(u'&'), u"Stop Keeping Offline"_s);
     }
 
     /// The command finds the account by the path, also for several at once.
@@ -277,9 +327,20 @@ private Q_SLOTS:
         QCOMPARE(spy.count(), 1);
     }
 
-    /// More names than fit into the arguments of a program.
+    /// More names than fit into the arguments of a program. That limit follows
+    /// the one for the stack; a low one keeps the selection small enough for the
+    /// daemon to answer in time.
     void hugeSelection()
     {
+        rlimit before;
+        QCOMPARE(getrlimit(RLIMIT_STACK, &before), 0);
+        const auto restore = qScopeGuard([&] {
+            setrlimit(RLIMIT_STACK, &before);
+        });
+        rlimit low = before;
+        low.rlim_cur = 2 * 1024 * 1024;
+        QCOMPARE(setrlimit(RLIMIT_STACK, &low), 0);
+        QVERIFY(sysconf(_SC_ARG_MAX) <= 512 * 1024);
         const QString folder = QString(u'/' + QString(250, u'd')).repeated(8);
         QStringList names;
         for (qsizetype size = 0; size < sysconf(_SC_ARG_MAX); size += names.constLast().size()) {
@@ -288,7 +349,10 @@ private Q_SLOTS:
         }
         daemon->installWusel();
         daemon->start();
-        trigger(names, u"Stop Keeping Offline"_s);
+        QMenu *found = answeredMenu(names);
+        QVERIFY(found);
+        QVERIFY(!hasUnanswered(found));
+        trigger(found, u"Stop Keeping Offline"_s);
         QTRY_COMPARE_WITH_TIMEOUT(daemon->calls().size(), names.size(), 60000);
         const auto calls = daemon->calls();
         for (qsizetype i = 0; i < names.size(); ++i) {

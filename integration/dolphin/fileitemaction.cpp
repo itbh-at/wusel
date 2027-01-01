@@ -105,9 +105,10 @@ private:
 
 QList<QAction *> WuselFileItemAction::actions(const KFileItemListProperties &properties, QWidget *parentWidget)
 {
-    // An action is offered if it applies to anything selected. What did not
-    // answer in time counts as either: the command then finds out.
-    bool ours = false, canPin = false;
+    // An action is offered if it applies to anything selected, and runs for what
+    // it applies to. What did not answer in time has no known state, so it gets
+    // none of the actions that depend on one; an entry says that it is missing.
+    bool ours = false, canPin = false, unanswered = false;
     QStringList pin, unpin, update;
     const QList<QUrl> urls = properties.urlList();
     const QList<Wusel::Mount> mounts = Wusel::discoverMounts();
@@ -126,13 +127,7 @@ QList<QAction *> WuselFileItemAction::actions(const KFileItemListProperties &pro
         for (const Item &item : std::as_const(items)) {
             const bool isRoot = item.path == mount.root; // "wusel pin" refuses that
             if (!item.reply) {
-                ours = true;
-                if (!isRoot) {
-                    canPin = true;
-                    pin.append(item.path);
-                    unpin.append(item.path);
-                    update.append(item.path);
-                }
+                ours = unanswered = true;
                 continue;
             }
             if (item.reply->value("kind"_L1) != "node"_L1) {
@@ -154,7 +149,7 @@ QList<QAction *> WuselFileItemAction::actions(const KFileItemListProperties &pro
         }
     }
     const bool single = urls.size() == 1;
-    if (!ours || (!single && !canPin && unpin.isEmpty())) {
+    if (!ours || (!single && !canPin && unpin.isEmpty() && !unanswered)) {
         return {};
     }
 
@@ -162,6 +157,9 @@ QList<QAction *> WuselFileItemAction::actions(const KFileItemListProperties &pro
     const auto add = [&](const QString &icon, const QString &text, const std::function<void()> &trigger) {
         connect(menu->addAction(QIcon::fromTheme(icon), text), &QAction::triggered, this, trigger);
     };
+    if (unanswered) {
+        menu->addAction(i18nc("@item:inmenu disabled, the daemon has not answered in time", "Status not available yet"))->setEnabled(false);
+    }
     if (!update.isEmpty()) {
         add(u"view-refresh"_s, i18nc("@action:inmenu fetch the current version", "Update Now"), [this, update] {
             run(u"update"_s, update, i18nc("@info", "Not everything could be updated."));
